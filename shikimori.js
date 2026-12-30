@@ -637,6 +637,8 @@
   var genresCache = null;
   var genresLoading = false;
   var genresWaiters = [];
+  var fullMemoryCache = {};
+  var fullLoading = {};
   var kodikMemoryCache = {};
 
   function getLang() {
@@ -1567,6 +1569,192 @@
     };
   }
 
+  function getFullSource(e) {
+    return (e.object && (e.object.movie || e.object.card)) || e.object || {};
+  }
+
+  function getFullValue(e, key) {
+    var candidates = [e.object && e.object.card, e.object && e.object.movie, e.object];
+    for (var i = 0; i < candidates.length; i++) {
+      var item = candidates[i];
+      if (!item) continue;
+      if (item[key] !== undefined && item[key] !== null && item[key] !== '') return item[key];
+    }
+    return '';
+  }
+
+  function insertShikimoriRate(e, score) {
+    if (!e.object || !e.object.activity) return;
+    var root = e.object.activity.render();
+    var rateLine = root.find('.full-start-new__rate-line').first();
+    if (!rateLine.length) return;
+    rateLine.find('.rate--shikimori').remove();
+    var formatted = formatScore(score);
+    if (!formatted) return;
+    var block = $('<div class="full-start__rate rate--shikimori"><div></div><div>Shikimori</div></div>');
+    block.children().eq(0).text(formatted);
+    var firstMeta = rateLine.find('.full-start__pg, .full-start__status').first();
+    if (firstMeta.length) block.insertBefore(firstMeta);
+    else rateLine.append(block);
+  }
+
+  function addInfoBlock(details, className, label, values, anchor) {
+    if (!values || !values.length) return anchor;
+    var block = $('<div class="full-descr__info"></div>').addClass(className);
+    block.append($('<div class="full-descr__info-name"></div>').text(label));
+    block.append($('<div class="full-descr__info-body"></div>').text(values.join(', ')));
+    if (anchor && anchor.length) block.insertAfter(anchor);
+    else details.append(block);
+    return block;
+  }
+
+  function insertShikimoriTeams(e, payload) {
+    if (!e.object || !e.object.activity) return;
+    var root = e.object.activity.render();
+    var details = root.find('.full-descr__details').first();
+    if (!details.length) details = root.find('.full-descr__left').first();
+    if (!details.length) return;
+    details.find('.shikimori-dubbers, .shikimori-subbers').remove();
+
+    var anchor = details.find('.full--countries').first();
+    if (!anchor.length) {
+      var baseInfo = details.find('.full-descr__info').not('.shikimori-dubbers, .shikimori-subbers');
+      if (baseInfo.length >= 2) anchor = baseInfo.eq(1);
+      else if (baseInfo.length) anchor = baseInfo.last();
+    }
+    var afterDubbers = addInfoBlock(details, 'shikimori-dubbers', 'Fan Dubbers', payload.fandubbers, anchor);
+    addInfoBlock(details, 'shikimori-subbers', 'Fan Subbers', payload.fansubbers, afterDubbers);
+  }
+
+  function applyFullData(e, payload) {
+    if (!payload) return;
+    insertShikimoriRate(e, payload.score);
+    insertShikimoriTeams(e, payload);
+  }
+
+  function loadFullDetail(e, shikimoriId, cacheKey, method) {
+    if (!shikimoriId) return;
+    fetchDetail(shikimoriId, function (err, detail) {
+      if (err) {
+        if (window.console && console.warn) console.warn('Shikimori detail error:', err);
+        return;
+      }
+      if (!detail) return;
+      var payload = {
+        shikimoriId: String(shikimoriId),
+        score: detail.score,
+        fandubbers: detail.fandubbers,
+        fansubbers: detail.fansubbers
+      };
+      fullMemoryCache[cacheKey] = payload;
+      cachePut(FULL_CACHE_KEY, cacheKey, payload, TTL_7_DAYS, 200);
+      cachePut(REVERSE_MAPPING_KEY, cacheKey, { shikimoriId: String(shikimoriId) }, TTL_30_DAYS, 300);
+      applyFullData(e, payload);
+    });
+  }
+
+  function fallbackShikimoriByTitle(e, cacheKey, method) {
+    if (fullLoading[cacheKey]) return;
+    fullLoading[cacheKey] = true;
+    var source = getFullSource(e);
+    var date = source.first_air_date || source.release_date || source.air_date || '';
+    var titles = [];
+    var raw = [
+      getFullValue(e, 'shikimori_title'),
+      source.original_name,
+      source.original_title,
+      source.name,
+      source.title
+    ];
+    for (var i = 0; i < raw.length; i++) {
+      if (raw[i] && titles.indexOf(String(raw[i])) === -1) titles.push(String(raw[i]));
+    }
+    var cardData = {
+      titles: titles,
+      year: date ? parseInt(String(date).slice(0, 4), 10) || 0 : 0,
+      method: method
+    };
+
+    function next(index) {
+      if (index >= titles.length) {
+        delete fullLoading[cacheKey];
+        return;
+      }
+      fetchCatalog({ page: 1, search: cleanName(titles[index]) }, function (err, items) {
+        if (err) {
+          next(index + 1);
+          return;
+        }
+        var match = findConfidentMatch(items, cardData);
+        if (match) {
+          delete fullLoading[cacheKey];
+          loadFullDetail(e, match.id, cacheKey, method);
+        } else {
+          next(index + 1);
+        }
+      });
+    }
+
+    next(0);
+  }
+
+  function onFullEvent(e) {
+    if (!e || e.type !== 'complite' || !e.object || !e.object.id) return;
+    var source = getFullSource(e);
+    var method = e.object.method || source.media_type || (source.first_air_date ? 'tv' : 'movie');
+    var cacheKey = method + ':' + e.object.id;
+    var directId = getFullValue(e, 'shikimori_id');
+    var directScore = getFullValue(e, 'shikimori_score');
+
+    if (directScore !== '') insertShikimoriRate(e, directScore);
+
+    if (hasOwn(fullMemoryCache, cacheKey)) {
+      applyFullData(e, fullMemoryCache[cacheKey]);
+      return;
+    }
+
+    var persistent = cacheEntry(FULL_CACHE_KEY, cacheKey, TTL_7_DAYS);
+    if (persistent) {
+      fullMemoryCache[cacheKey] = persistent;
+      applyFullData(e, persistent);
+      return;
+    }
+
+    var likely = !!directId || isAnimeMetadata(source) ||
+      (e.object.card && isAnimeMetadata(e.object.card)) ||
+      (e.object.movie && isAnimeMetadata(e.object.movie));
+    if (!likely) return;
+
+    if (fullLoading[cacheKey]) return;
+
+    if (directId) {
+      loadFullDetail(e, directId, cacheKey, method);
+      return;
+    }
+
+    var reverse = cacheEntry(REVERSE_MAPPING_KEY, cacheKey, TTL_30_DAYS);
+    if (reverse && reverse.shikimoriId) {
+      loadFullDetail(e, reverse.shikimoriId, cacheKey, method);
+      return;
+    }
+
+    fullLoading[cacheKey] = true;
+    armLookup('https://arm.haglund.dev/api/v2/themoviedb?id=' + encodeURIComponent(e.object.id), function (err, mapping) {
+      delete fullLoading[cacheKey];
+      if (err) {
+        fallbackShikimoriByTitle(e, cacheKey, method);
+        return;
+      }
+      var shikimoriId = pickReverseTmdbMapping(mapping, method);
+      if (!shikimoriId) {
+        fallbackShikimoriByTitle(e, cacheKey, method);
+        return;
+      }
+      cachePut(REVERSE_MAPPING_KEY, cacheKey, { shikimoriId: String(shikimoriId) }, TTL_30_DAYS, 300);
+      loadFullDetail(e, shikimoriId, cacheKey, method);
+    });
+  }
+
   var CSS =
     ".LMEShikimori-catalog--list .LMEShikimori.card{box-sizing:border-box;z-index:1}" +
     ".LMEShikimori-catalog--list .LMEShikimori.card.focus,.LMEShikimori-catalog--list .LMEShikimori.card.hover{z-index:10}" +
@@ -1617,6 +1805,7 @@
     try { Lampa.Manifest.plugins = manifest; } catch (e) {}
     addPluginStyles();
     Lampa.Component.add('LMEShikimori', CatalogComponent);
+    Lampa.Listener.follow('full', onFullEvent);
     if (window.appready) addMenuItem();
     else {
       Lampa.Listener.follow('app', function (e) {
