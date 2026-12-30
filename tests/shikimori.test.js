@@ -390,3 +390,21 @@ test('escapeHtml protects external Shikimori/Kodik strings', () => {
   assert.equal(core.escapeHtml('<img src=x onerror="a&\'b">'), '&lt;img src=x onerror=&quot;a&amp;&#039;b&quot;&gt;');
   assert.equal(core.escapeHtml(null), '');
 });
+
+test('Kodik playback URL allowlist and preferred voice lookup are safe', () => {
+  assert.equal(core.isKodikPlayUrl('https://kodikplayer.com/seria/1/hash/720p'), true);
+  assert.equal(core.isKodikPlayUrl('http://kodikplayer.com/seria/1/hash/720p'), false);
+  assert.equal(core.isKodikPlayUrl('https://evil.example/seria/1/hash/720p'), false);
+  assert.equal(core.isKodikPlayUrl('javascript:alert(1)'), false);
+
+  const voices = [
+    { id: '1', title: 'AnimeVost' },
+    { id: '2', title: 'AniDUB' },
+    { id: '3', title: 'Crunchyroll (субтитры)' }
+  ];
+  assert.equal(core.findPreferredVoiceIndex(voices, '2'), 1);
+  assert.equal(core.findPreferredVoiceIndex(voices, 'Crunchyroll (субтитры)'), 2);
+  assert.equal(core.findPreferredVoiceIndex(voices, 'missing'), 0);
+  assert.equal(core.findPreferredVoiceIndex(voices, ''), 0);
+  assert.equal(core.findPreferredVoiceIndex([], '2'), 0);
+});
