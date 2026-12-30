@@ -1,0 +1,9 @@
+{
+  "name": "bylampa-shikimori-plugin",
+  "version": "1.0.0",
+  "private": true,
+  "description": "LME Shikimori plugin for Lampa / ByLampa",
+  "scripts": {
+    "test": "node --test"
+  }
+}
