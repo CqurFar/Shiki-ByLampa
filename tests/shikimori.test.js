@@ -134,7 +134,7 @@ test('catalog GraphQL query declares exact scalar types and needs only shallow d
   assert.match(q, /\$kind: AnimeKindString/);
   assert.match(q, /\$status: AnimeStatusString/);
   assert.match(q, /\$season: SeasonString/);
-  assert.match(q, /poster\s*\{\s*originalUrl\s+previewUrl\s*\}/);
+  assert.match(q, /poster\s*\{[^}]*mainAltUrl[^}]*previewAltUrl[^}]*\}/);
   assert.match(q, /airedOn\s*\{\s*year\s*\}/);
   assert.equal(core.DETAIL_QUERY.includes('fandubbers'), true);
   assert.equal(core.DETAIL_QUERY.includes('fansubbers'), true);
@@ -157,7 +157,9 @@ test('catalog normalization handles relative posters, scores and missing fields'
             airedOn: { year: 2023 },
             poster: {
               originalUrl: '/uploads/poster/original.jpeg',
-              previewUrl: '/uploads/poster/preview.webp'
+              previewUrl: '/uploads/poster/preview.webp',
+              mainAltUrl: '/uploads/poster/main_alt.jpeg',
+              previewAltUrl: '/uploads/poster/preview_alt.jpeg'
             }
           },
           {
@@ -170,6 +172,17 @@ test('catalog normalization handles relative posters, scores and missing fields'
             score: '0.0',
             airedOn: { year: 2026 },
             poster: { originalUrl: '/uploads/poster/only.jpeg' }
+          },
+          {
+            id: '3',
+            name: 'Third',
+            russian: '',
+            kind: 'tv',
+            status: 'released',
+            season: null,
+            score: 7,
+            airedOn: { year: 2020 },
+            poster: { originalUrl: '/uploads/poster/orig.jpeg', previewUrl: '/uploads/poster/prev.webp' }
           }
         ]
       }
@@ -177,15 +190,17 @@ test('catalog normalization handles relative posters, scores and missing fields'
     'https://shikimori.rip',
     'ru'
   );
-  assert.equal(items.length, 2);
+  assert.equal(items.length, 3);
   assert.equal(items[0].id, '52991');
   assert.equal(items[0].title, 'Фрирен');
-  assert.equal(items[0].img, 'https://shikimori.rip/uploads/poster/preview.webp');
-  assert.equal(items[0].imgFallback, 'https://shikimori.rip/uploads/poster/original.jpeg');
+  assert.equal(items[0].img, 'https://shikimori.rip/uploads/poster/main_alt.jpeg');
+  assert.equal(items[0].imgFallback, 'https://shikimori.rip/uploads/poster/preview_alt.jpeg');
   assert.equal(items[0].year, 2023);
   assert.equal(items[1].title, 'Second');
   assert.equal(items[1].img, 'https://shikimori.rip/uploads/poster/only.jpeg');
   assert.equal(items[1].imgFallback, 'https://shikimori.rip/uploads/poster/only.jpeg');
+  assert.equal(items[2].img, 'https://shikimori.rip/uploads/poster/orig.jpeg');
+  assert.equal(items[2].imgFallback, 'https://shikimori.rip/uploads/poster/prev.webp');
   assert.deepEqual(core.normalizeCatalogResponse({ data: { animes: null } }, 'https://shikimori.rip', 'ru'), []);
 });
 
@@ -409,6 +424,55 @@ test('Kodik normalization keeps best quality per translation and skips season 0 
   assert.equal(core.findDefaultSeasonIndex(voices[0].seasons), 1);
   assert.equal(core.findDefaultSeasonIndex([{ season: 0, episodes: [] }]), 0);
   assert.equal(core.findDefaultSeasonIndex([]), 0);
+});
+
+test('Kodik selection picks main season, ranks complete voices first and labels coverage', () => {
+  const voices = [
+    {
+      id: '1', title: 'Partial B', type: 'voice', quality: '720p', seasons: [
+        { season: 0, episodes: [{ episode: 1, link: 'https://kodikplayer.com/seria/0/0/720p' }] },
+        { season: 1, episodes: [{ episode: 1, link: 'https://kodikplayer.com/seria/1/1/720p' }, { episode: 2, link: 'https://kodikplayer.com/seria/1/2/720p' }] }
+      ]
+    },
+    {
+      id: '2', title: 'Complete Voice', type: 'voice', quality: '720p', seasons: [
+        { season: 1, episodes: [{ episode: 1, link: 'https://kodikplayer.com/seria/2/1/720p' }, { episode: 2, link: 'https://kodikplayer.com/seria/2/2/720p' }, { episode: 3, link: 'https://kodikplayer.com/seria/2/3/720p' }] }
+      ]
+    },
+    {
+      id: '3', title: 'Complete Subs', type: 'subtitles', quality: '720p', seasons: [
+        { season: 1, episodes: [{ episode: 1, link: 'https://kodikplayer.com/seria/3/1/720p' }, { episode: 2, link: 'https://kodikplayer.com/seria/3/2/720p' }, { episode: 3, link: 'https://kodikplayer.com/seria/3/3/720p' }] }
+      ]
+    },
+    {
+      id: '4', title: 'Partial D', type: 'voice', quality: '720p', seasons: [
+        { season: 1, episodes: [{ episode: 1, link: 'https://kodikplayer.com/seria/4/1/720p' }] }
+      ]
+    }
+  ];
+  const selection = core.buildKodikSelection(voices);
+  assert.equal(selection.season, 1);
+  assert.equal(selection.totalEpisodes, 3);
+  assert.deepEqual(selection.episodes, [1, 2, 3]);
+  assert.deepEqual(selection.voices.map(v => v.title), ['Complete Voice', 'Complete Subs', 'Partial B', 'Partial D']);
+  assert.deepEqual(selection.voices.map(v => v.coverageLabel), ['01–03', '01–03', '01–02 из 03', '01 из 03']);
+  assert.equal(selection.voices[0].complete, true);
+  assert.equal(selection.voices[2].complete, false);
+  assert.equal(selection.voices[2].episodeLinks['2'], 'https://kodikplayer.com/seria/1/2/720p');
+  assert.deepEqual(core.voicesForEpisode(selection, 3).map(v => v.title), ['Complete Voice', 'Complete Subs']);
+  assert.deepEqual(core.voicesForEpisode(selection, 2).map(v => v.title), ['Complete Voice', 'Complete Subs', 'Partial B']);
+  assert.deepEqual(core.voicesForEpisode(selection, 99), []);
+});
+
+test('Kodik selection handles empty and single-season inputs', () => {
+  assert.deepEqual(core.buildKodikSelection([]), { season: 0, totalEpisodes: 0, episodes: [], voices: [] });
+  const selection = core.buildKodikSelection([
+    { id: '1', title: 'Only Specials', type: 'voice', quality: '480p', seasons: [{ season: 0, episodes: [{ episode: 1, link: 'https://kodikplayer.com/seria/1/1/480p' }] }] }
+  ]);
+  assert.equal(selection.season, 0);
+  assert.equal(selection.totalEpisodes, 1);
+  assert.equal(selection.voices.length, 1);
+  assert.equal(selection.voices[0].coverageLabel, '01');
 });
 
 test('escapeHtml protects external Shikimori/Kodik strings', () => {
