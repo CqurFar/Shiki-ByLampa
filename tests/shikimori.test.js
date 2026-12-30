@@ -228,6 +228,20 @@ test('title matching rejects ambiguity, wrong year and incompatible kind', () =>
     { titles: ['Frieren'], year: 2023, method: 'tv' }
   );
   assert.equal(match.id, '1');
+  assert.equal(
+    core.findConfidentMatch(
+      [{ id: '4', name: 'Frieren', kind: 'tv', year: 2023 }],
+      { titles: ['Frieren'], year: 2023, method: 'tv' }
+    ).id,
+    '4'
+  );
+  assert.equal(
+    core.findConfidentMatch(
+      [{ id: '5', name: 'Frieren', kind: 'tv', year: 2010 }],
+      { titles: ['Frieren'], year: 2023, method: 'tv' }
+    ),
+    null
+  );
 
   assert.equal(
     core.findConfidentMatch(items, { titles: ['Frieren'], year: 2010, method: 'tv' }),
