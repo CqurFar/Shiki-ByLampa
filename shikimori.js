@@ -342,6 +342,56 @@
     return String(candidates[0].myanimelist);
   }
 
+  function tmdbResultYear(item) {
+    var date = item && (item.first_air_date || item.release_date || item.air_date || '');
+    return date ? parseInt(String(date).slice(0, 4), 10) || 0 : 0;
+  }
+
+  function pickTmdbSearchResult(results, anime) {
+    if (!Array.isArray(results) || !anime) return null;
+    var wanted = [];
+    var rawTitles = [anime.name, anime.english, anime.russian, anime.japanese];
+    var i;
+    for (i = 0; i < rawTitles.length; i++) {
+      if (!rawTitles[i]) continue;
+      var normalized = normalizeTitle(rawTitles[i]);
+      if (normalized && wanted.indexOf(normalized) === -1) wanted.push(normalized);
+      var cleaned = normalizeTitle(cleanName(rawTitles[i]));
+      if (cleaned && wanted.indexOf(cleaned) === -1) wanted.push(cleaned);
+    }
+    if (!wanted.length) return null;
+    var preferredType = anime.kind === 'movie' ? 'movie' : 'tv';
+    var animeYear = Number(anime.year) || 0;
+    var best = null;
+    var bestScore = -1;
+    for (i = 0; i < results.length; i++) {
+      var item = results[i];
+      if (!item || (item.media_type !== 'tv' && item.media_type !== 'movie')) continue;
+      var names = [item.name, item.title, item.original_name, item.original_title];
+      var exact = false;
+      for (var n = 0; n < names.length; n++) {
+        if (names[n] && wanted.indexOf(normalizeTitle(names[n])) !== -1) {
+          exact = true;
+          break;
+        }
+      }
+      if (!exact) continue;
+      var year = tmdbResultYear(item);
+      if (animeYear && year && Math.abs(animeYear - year) > 1) continue;
+      var score = 10;
+      if (animeYear && year === animeYear) score += 4;
+      else if (animeYear && year) score += 2;
+      if (item.media_type === preferredType) score += 3;
+      if (item.original_language === 'ja') score += 1;
+      score += Math.min(Number(item.popularity) || 0, 10000) / 100000;
+      if (score > bestScore) {
+        bestScore = score;
+        best = item;
+      }
+    }
+    return best;
+  }
+
   function animeYear(item) {
     if (!item) return 0;
     if (item.year) return Number(item.year) || 0;
@@ -766,6 +816,7 @@
     cleanName: cleanName,
     pickForwardTmdbMapping: pickForwardTmdbMapping,
     pickReverseTmdbMapping: pickReverseTmdbMapping,
+    pickTmdbSearchResult: pickTmdbSearchResult,
     compatibleKind: compatibleKind,
     findConfidentMatch: findConfidentMatch,
     isAnimeMetadata: isAnimeMetadata,
@@ -1130,22 +1181,8 @@
     });
   }
 
-  function tmdbGetCard(tmdbId, method, callback, tryAlternate) {
-    return tmdbRequest(method + '/' + tmdbId, function (err, card) {
-      if (!err && card) {
-        callback(null, card, method);
-        return;
-      }
-      if (tryAlternate) {
-        var alternate = method === 'movie' ? 'tv' : 'movie';
-        return tmdbGetCard(tmdbId, alternate, callback, false);
-      }
-      callback(err || 'tmdb');
-    });
-  }
-
   function armLookup(url, callback) {
-    return requestJson('GET', url, null, { timeout: 6000 }, function (err, json, status) {
+    return requestJson('GET', url, null, { timeout: 3500 }, function (err, json, status) {
       if (err) {
         callback(err);
         return;
@@ -1203,8 +1240,8 @@
       if (message && Lampa.Noty) Lampa.Noty.show(message);
     }
 
-    function stage(text) {
-      try { Lampa.Loading.setText(text); } catch (e) {}
+    function defaultMethod() {
+      return anime.kind === 'movie' ? 'movie' : 'tv';
     }
 
     function openCard(card, method) {
@@ -1215,7 +1252,11 @@
       card.shikimori_id = anime.id;
       card.shikimori_score = anime.score;
       card.shikimori_title = anime.title || anime.name || '';
-      cachePut(MAPPING_KEY, String(anime.id), { tmdbId: card.id, method: method }, TTL_30_DAYS, 300);
+      cachePut(MAPPING_KEY, String(anime.id), {
+        tmdbId: card.id,
+        method: method,
+        title: card.name || card.title || anime.title || ''
+      }, TTL_30_DAYS, 300);
       cachePut(REVERSE_MAPPING_KEY, method + ':' + card.id, { shikimoriId: String(anime.id) }, TTL_30_DAYS, 300);
       stopLoading();
       settled = true;
@@ -1234,23 +1275,30 @@
       if (typeof onFinish === 'function') onFinish();
     }
 
-    function filterResults(results) {
-      var list = [];
-      var i;
-      for (i = 0; i < results.length; i++) {
-        var item = results[i];
-        if (item && (item.media_type === 'tv' || item.media_type === 'movie')) list.push(item);
-      }
-      var expected = anime.kind === 'movie' ? 'movie' : 'tv';
-      var same = [];
-      for (i = 0; i < list.length; i++) {
-        if (list[i].media_type === expected) same.push(list[i]);
-      }
-      return same.length ? same : list;
+    function lookupArm() {
+      if (cancelled || settled) return;
+      track(armLookup('https://arm.haglund.dev/api/v2/ids?source=myanimelist&id=' + encodeURIComponent(anime.id), function (err, mapping) {
+        if (cancelled || settled) return;
+        var forward = err ? null : pickForwardTmdbMapping(mapping);
+        if (!forward) {
+          fail('Не удалось найти это аниме в TMDB');
+          return;
+        }
+        var method = mapping && String(mapping.media || '').toUpperCase() === 'MOVIE'
+          ? 'movie'
+          : defaultMethod();
+        openCard({
+          id: forward.tmdbId,
+          title: anime.title || anime.name || '',
+          name: anime.name || anime.title || '',
+          media_type: method,
+          source: 'tmdb'
+        }, method);
+      }));
     }
 
-    function fallbackSearch() {
-      var rawTitles = [anime.english, anime.name, anime.japanese, anime.russian];
+    function searchTmdb() {
+      var rawTitles = [anime.name, anime.english, anime.russian, anime.japanese];
       var titles = [];
       var i;
       for (i = 0; i < rawTitles.length; i++) {
@@ -1261,90 +1309,45 @@
       function next(index) {
         if (cancelled || settled) return;
         if (index >= titles.length) {
-          fail('Не удалось найти это аниме в TMDB');
+          lookupArm();
           return;
         }
-        stage('Поиск в TMDB…');
         track(tmdbRequest('search/multi?query=' + encodeURIComponent(titles[index]), function (err, json) {
           if (cancelled || settled) return;
-          if (err || !json || !Array.isArray(json.results)) {
+          if (err) {
+            lookupArm();
+            return;
+          }
+          if (!json || !Array.isArray(json.results)) {
             next(index + 1);
             return;
           }
-          var results = filterResults(json.results);
-          if (!results.length) {
+          var match = pickTmdbSearchResult(json.results, anime);
+          if (match) {
+            openCard(match, match.media_type);
+          } else {
             next(index + 1);
-            return;
           }
-          if (results.length === 1) {
-            openCard(results[0], results[0].media_type);
-            return;
-          }
-          var menu = [];
-          for (var r = 0; r < results.length; r++) {
-            var item = results[r];
-            var date = item.first_air_date || item.release_date || '';
-            var label = '[' + (item.media_type === 'tv' ? 'СЕРИАЛ' : 'ФИЛЬМ') + '] ' +
-              (item.name || item.title || '') + (date ? ' (' + String(date).slice(0, 4) + ')' : '');
-            menu.push({ title: label, card: item });
-          }
-          stopLoading();
-          Lampa.Select.show({
-            title: 'Результаты поиска',
-            items: menu,
-            onBack: function () {
-              Lampa.Controller.toggle('content');
-              finish();
-            },
-            onSelect: function (choice) {
-              Lampa.Controller.toggle('content');
-              openCard(choice.card, choice.card.media_type);
-            }
-          });
         }));
       }
 
       next(0);
     }
 
-    function lookupArm() {
-      stage('Ищем карточку в TMDB…');
-      track(armLookup('https://arm.haglund.dev/api/v2/ids?source=myanimelist&id=' + encodeURIComponent(anime.id), function (err, mapping) {
-        if (cancelled || settled) return;
-        var forward = err ? null : pickForwardTmdbMapping(mapping);
-        if (!forward) {
-          fallbackSearch();
-          return;
-        }
-        var method = anime.kind === 'movie' ? 'movie' : 'tv';
-        stage('Проверяем карточку…');
-        track(tmdbGetCard(forward.tmdbId, method, function (cardErr, card, usedMethod) {
-          if (cancelled || settled) return;
-          if (!cardErr && card) {
-            openCard(card, usedMethod);
-          } else {
-            fallbackSearch();
-          }
-        }, true));
-      }));
-    }
-
-    Lampa.Loading.start(cancel, 'Поиск в TMDB…');
+    Lampa.Loading.start(cancel, 'Открываем карточку…');
 
     var cached = cacheEntry(MAPPING_KEY, String(anime.id), TTL_30_DAYS);
     if (cached && cached.tmdbId) {
-      stage('Проверяем карточку…');
-      track(tmdbGetCard(cached.tmdbId, cached.method || (anime.kind === 'movie' ? 'movie' : 'tv'), function (err, card, method) {
-        if (cancelled || settled) return;
-        if (!err && card) {
-          openCard(card, method);
-        } else {
-          cacheDelete(MAPPING_KEY, String(anime.id));
-          lookupArm();
-        }
-      }, true));
+      var cachedMethod = cached.method || defaultMethod();
+      openCard({
+        id: cached.tmdbId,
+        title: cached.title || anime.title || anime.name || '',
+        name: anime.name || cached.title || '',
+        media_type: cachedMethod,
+        source: 'tmdb'
+      }, cachedMethod);
     } else {
-      lookupArm();
+      searchTmdb();
     }
 
     return {

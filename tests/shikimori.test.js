@@ -475,6 +475,29 @@ test('Kodik selection handles empty and single-season inputs', () => {
   assert.equal(selection.voices[0].coverageLabel, '01');
 });
 
+test('TMDB search verdict picks exact title/year and prefers matching media type', () => {
+  const results = [
+    { id: 1, media_type: 'movie', title: 'Sousou no Frieren', release_date: '2023-01-01', popularity: 900 },
+    { id: 2, media_type: 'tv', name: 'Sousou no Frieren', original_name: 'Sousou no Frieren', first_air_date: '2023-09-29', popularity: 200 },
+    { id: 3, media_type: 'tv', name: 'Sousou no Frieren', original_name: 'Sousou no Frieren', first_air_date: '2010-01-01', popularity: 999 },
+    { id: 4, media_type: 'tv', name: 'Frieren Something Else', original_name: 'Frieren Something Else', first_air_date: '2023-09-29', popularity: 500 }
+  ];
+  const anime = { name: 'Sousou no Frieren', russian: 'Фрирен', english: '', japanese: '', kind: 'tv', year: 2023 };
+  assert.equal(core.pickTmdbSearchResult(results, anime).id, 2);
+  assert.equal(core.pickTmdbSearchResult(results, { name: 'Sousou no Frieren', kind: 'tv', year: 2010 }).id, 3);
+  assert.equal(core.pickTmdbSearchResult([results[3]], anime), null);
+  assert.equal(core.pickTmdbSearchResult([], anime), null);
+  assert.equal(core.pickTmdbSearchResult([{ id: 9, media_type: 'person', name: 'Sousou no Frieren' }], anime), null);
+});
+
+test('TMDB search verdict accepts localized Russian title and rejects far year', () => {
+  const results = [
+    { id: 10, media_type: 'movie', title: 'Фрирен', release_date: '2024-01-01', popularity: 5 }
+  ];
+  assert.equal(core.pickTmdbSearchResult(results, { name: 'Sousou no Frieren', russian: 'Фрирен', kind: 'movie', year: 2023 }).id, 10);
+  assert.equal(core.pickTmdbSearchResult([{ id: 11, media_type: 'tv', name: 'Фрирен', first_air_date: '2001-01-01' }], { name: 'Фрирен', kind: 'tv', year: 2023 }), null);
+});
+
 test('escapeHtml protects external Shikimori/Kodik strings', () => {
   assert.equal(core.escapeHtml('<img src=x onerror="a&\'b">'), '&lt;img src=x onerror=&quot;a&amp;&#039;b&quot;&gt;');
   assert.equal(core.escapeHtml(null), '');
