@@ -472,6 +472,21 @@
     return result;
   }
 
+  function qualityRank(value) {
+    var text = cleanString(value);
+    if (!text) return 0;
+    var match = text.match(/(\d{3,4})\s*p/i) || text.match(/\b(\d{3,4})\b/);
+    return match ? parseInt(match[1], 10) || 0 : 0;
+  }
+
+  function findDefaultSeasonIndex(seasons) {
+    if (!Array.isArray(seasons) || !seasons.length) return 0;
+    for (var i = 0; i < seasons.length; i++) {
+      if (Number(seasons[i] && seasons[i].season) > 0) return i;
+    }
+    return 0;
+  }
+
   function ensureHttpsLink(link) {
     var value = cleanString(link);
     if (!value) return '';
@@ -482,6 +497,7 @@
   function normalizeKodikResults(results) {
     if (!Array.isArray(results)) return [];
     var voices = [];
+    var voiceIndexes = {};
     var i;
     for (i = 0; i < results.length; i++) {
       var item = results[i];
@@ -519,13 +535,23 @@
       }
       if (!seasons.length) continue;
       seasons.sort(function (a, b) { return a.season - b.season; });
-      voices.push({
+      var voice = {
         id: translation.id !== undefined && translation.id !== null ? String(translation.id) : '',
         title: type === 'subtitles' ? title + ' (субтитры)' : title,
         type: type,
         quality: cleanString(item.quality) || '',
         seasons: seasons
-      });
+      };
+      var voiceKey = (voice.id ? 'id:' + voice.id : title) + '|' + type;
+      if (hasOwn(voiceIndexes, voiceKey)) {
+        var existingIndex = voiceIndexes[voiceKey];
+        if (qualityRank(voice.quality) > qualityRank(voices[existingIndex].quality)) {
+          voices[existingIndex] = voice;
+        }
+      } else {
+        voiceIndexes[voiceKey] = voices.length;
+        voices.push(voice);
+      }
     }
     return voices;
   }
@@ -628,6 +654,8 @@
     kodikCommand: kodikCommand,
     isKodikPlayUrl: isKodikPlayUrl,
     findPreferredVoiceIndex: findPreferredVoiceIndex,
+    qualityRank: qualityRank,
+    findDefaultSeasonIndex: findDefaultSeasonIndex,
     formatTime: formatTime,
     escapeHtml: escapeHtml
   };
@@ -1109,7 +1137,7 @@
           return;
         }
         stage('Поиск в TMDB…');
-        track(tmdbRequest('search/multi?include_adult=true&query=' + encodeURIComponent(titles[index]), function (err, json) {
+        track(tmdbRequest('search/multi?query=' + encodeURIComponent(titles[index]), function (err, json) {
           if (cancelled || settled) return;
           if (err || !json || !Array.isArray(json.results)) {
             next(index + 1);
@@ -1936,7 +1964,9 @@
       if (activeVoice < 0 || activeVoice >= voices.length) activeVoice = 0;
       var voice = voices[activeVoice];
       var seasons = voice.seasons || [];
-      if (activeSeason < 0 || activeSeason >= seasons.length) activeSeason = 0;
+      if (activeSeason < 0 || activeSeason >= seasons.length) {
+        activeSeason = findDefaultSeasonIndex(seasons);
+      }
       var season = seasons[activeSeason] || { season: 1, episodes: [] };
 
       var voicesSection = $('<div class="shikimori-player__section"></div>');
@@ -1953,7 +1983,7 @@
           pill.on('hover:enter', function () {
             if (activeVoice === index && loaded) return;
             activeVoice = index;
-            activeSeason = 0;
+            activeSeason = findDefaultSeasonIndex(voices[index].seasons);
             var saved = voices[index].id || voices[index].title || '';
             storageSet('shikimori_voice_v1', saved);
             renderSelection('voice', index);
@@ -2056,7 +2086,7 @@
           return;
         }
         activeVoice = findPreferredVoiceIndex(voices, storageGet('shikimori_voice_v1'));
-        activeSeason = 0;
+        activeSeason = findDefaultSeasonIndex(voices[activeVoice] && voices[activeVoice].seasons);
         renderSelection();
       });
     };
@@ -2117,6 +2147,7 @@
     var timers = [];
     var destroyed = false;
     var started = false;
+    var autoplayAttempts = 0;
     var playing = false;
     var ended = false;
     var currentTime = 0;
@@ -2156,6 +2187,16 @@
       timeEl.text(formatTime(currentTime) + ' / ' + (duration > 0 ? formatTime(duration) : '--:--'));
     }
 
+    function ensureAutoplay() {
+      if (destroyed || started || !frame) return;
+      post({ title: 'updateIframe' });
+      post(kodikCommand('play'));
+      if (autoplayAttempts < 12) {
+        autoplayAttempts++;
+        schedule(ensureAutoplay, 700);
+      }
+    }
+
     function onMessage(event) {
       if (!frame || event.source !== frame[0].contentWindow) return;
       var data = event.data;
@@ -2184,7 +2225,8 @@
         playing = false;
         started = true;
         updateOsd();
-      } else if (data.title === 'player-rendered' && !started) {
+      } else if ((data.title === 'player-rendered' || data.key === 'kodik_player_current_episode') && !started) {
+        post({ title: 'updateIframe' });
         post(kodikCommand('play'));
       }
     }
@@ -2248,13 +2290,7 @@
 
       frame.on('load', function () {
         if (destroyed) return;
-        schedule(function () {
-          post({ title: 'updateIframe' });
-          post(kodikCommand('play'));
-        }, 700);
-        schedule(function () {
-          if (!started) post(kodikCommand('play'));
-        }, 1900);
+        schedule(ensureAutoplay, 600);
       });
 
       messageHandler = function (event) { onMessage(event); };

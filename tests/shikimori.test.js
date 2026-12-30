@@ -386,6 +386,31 @@ test('Kodik search URL and player commands are well formed', () => {
   assert.equal(core.formatTime(3661), '1:01:01');
 });
 
+test('Kodik normalization keeps best quality per translation and skips season 0 by default', () => {
+  assert.equal(core.qualityRank('WEB-DLRip 720p'), 720);
+  assert.equal(core.qualityRank('BDRip 1080p'), 1080);
+  assert.equal(core.qualityRank('DVDRip'), 0);
+
+  const voices = core.normalizeKodikResults([
+    {
+      translation: { id: 5, title: 'AniDUB', type: 'voice' },
+      quality: 'WEB-DLRip 360p',
+      seasons: { '0': { episodes: { '1': '//kodikplayer.com/seria/1/low/360p' } } }
+    },
+    {
+      translation: { id: 5, title: 'AniDUB', type: 'voice' },
+      quality: 'BDRip 720p',
+      seasons: { '0': { episodes: { '1': '//kodikplayer.com/seria/1/hi/720p' } }, '1': { episodes: { '2': '//kodikplayer.com/seria/2/hi/720p' } } }
+    }
+  ]);
+  assert.equal(voices.length, 1);
+  assert.equal(voices[0].quality, 'BDRip 720p');
+  assert.equal(voices[0].seasons[1].episodes[0].link, 'https://kodikplayer.com/seria/2/hi/720p');
+  assert.equal(core.findDefaultSeasonIndex(voices[0].seasons), 1);
+  assert.equal(core.findDefaultSeasonIndex([{ season: 0, episodes: [] }]), 0);
+  assert.equal(core.findDefaultSeasonIndex([]), 0);
+});
+
 test('escapeHtml protects external Shikimori/Kodik strings', () => {
   assert.equal(core.escapeHtml('<img src=x onerror="a&\'b">'), '&lt;img src=x onerror=&quot;a&amp;&#039;b&quot;&gt;');
   assert.equal(core.escapeHtml(null), '');
