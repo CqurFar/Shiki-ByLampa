@@ -1,0 +1,378 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const core = require('../shikimori.js');
+
+test('formatScore rounds to one decimal and hides empty scores', () => {
+  assert.equal(core.formatScore('9.24'), '9.2');
+  assert.equal(core.formatScore(8), '8.0');
+  assert.equal(core.formatScore('0.0'), '');
+  assert.equal(core.formatScore(0), '');
+  assert.equal(core.formatScore(null), '');
+  assert.equal(core.formatScore('abc'), '');
+});
+
+test('resolveUrl resolves relative and protocol-relative paths against API host', () => {
+  assert.equal(
+    core.resolveUrl('/uploads/poster/a.jpeg', 'https://shikimori.rip'),
+    'https://shikimori.rip/uploads/poster/a.jpeg'
+  );
+  assert.equal(
+    core.resolveUrl('https://shikimori.io/uploads/a.jpeg', 'https://shikimori.rip'),
+    'https://shikimori.io/uploads/a.jpeg'
+  );
+  assert.equal(
+    core.resolveUrl('//kodikplayer.com/seria/1/hash/720p', 'https://shikimori.rip'),
+    'https://kodikplayer.com/seria/1/hash/720p'
+  );
+  assert.equal(core.resolveUrl('', 'https://shikimori.rip'), '');
+});
+
+test('title, kind, status and season labels are normalized', () => {
+  assert.equal(core.pickTitle({ name: 'Name', russian: 'Русское', english: 'English' }, 'ru'), 'Русское');
+  assert.equal(core.pickTitle({ name: 'Name', russian: '', english: 'English' }, 'ru'), 'Name');
+  assert.equal(core.pickTitle({ name: 'Name', russian: 'Русское' }, 'en'), 'Name');
+  assert.equal(core.translateKind('tv'), 'ТВ');
+  assert.equal(core.translateKind('movie'), 'Фильм');
+  assert.equal(core.translateStatus('ongoing'), 'Выходит');
+  assert.equal(core.translateStatus('released'), 'Завершено');
+  assert.equal(core.formatSeason('fall_2023'), 'Осень 2023');
+  assert.equal(core.formatSeason('unknown_2020'), 'Unknown 2020');
+  assert.equal(core.formatSeason(''), '');
+});
+
+test('seasonOptions starts with current and next three seasons and includes archive ranges', () => {
+  const options = core.seasonOptions(new Date(2026, 11, 31));
+  assert.deepEqual(
+    options.slice(0, 4).map((item) => item.code),
+    ['fall_2026', 'winter_2027', 'spring_2027', 'summer_2027']
+  );
+  const codes = options.map((item) => item.code);
+  assert.ok(codes.includes('2017_2026'));
+  assert.ok(codes.includes('199x'));
+  assert.ok(codes.includes('ancient'));
+  assert.equal(new Set(codes).size, codes.length);
+});
+
+test('filters are sanitized, parsed and round-tripped safely', () => {
+  const defaults = core.defaultFilters();
+  assert.equal(defaults.sort, 'popularity');
+  assert.equal(defaults.kind, '');
+
+  const valid = core.sanitizeFilters({
+    kind: 'tv',
+    status: 'ongoing',
+    genre: 42,
+    seasons: 'fall_2026',
+    sort: 'aired_on',
+    junk: true
+  });
+  assert.deepEqual(valid, {
+    kind: 'tv',
+    status: 'ongoing',
+    genre: '42',
+    seasons: 'fall_2026',
+    sort: 'aired_on'
+  });
+  assert.equal('junk' in valid, false);
+
+  const invalid = core.sanitizeFilters({
+    kind: 'bad',
+    status: 'also-bad',
+    genre: 'x1',
+    seasons: '2026_fall',
+    sort: 'nope'
+  });
+  assert.deepEqual(invalid, defaults);
+
+  assert.deepEqual(core.parseSavedFilters(JSON.stringify(valid)), valid);
+  assert.deepEqual(core.parseSavedFilters('{broken'), defaults);
+  assert.deepEqual(core.parseSavedFilters(null), defaults);
+});
+
+test('catalog variables use whitelists and omit empty filters', () => {
+  assert.deepEqual(core.buildCatalogVariables({}), {
+    page: 1,
+    limit: 12,
+    order: 'popularity'
+  });
+
+  assert.deepEqual(
+    core.buildCatalogVariables({
+      page: '3',
+      sort: 'aired_on',
+      kind: 'movie',
+      status: 'released',
+      genre: '1',
+      seasons: 'fall_2026',
+      search: '  Frieren  '
+    }),
+    {
+      page: 3,
+      limit: 12,
+      order: 'aired_on',
+      kind: 'movie',
+      status: 'released',
+      genre: '1',
+      season: 'fall_2026',
+      search: 'Frieren'
+    }
+  );
+
+  assert.deepEqual(core.buildCatalogVariables({ page: -5, sort: 'bad', kind: 'bad', status: 'bad' }), {
+    page: 1,
+    limit: 12,
+    order: 'popularity'
+  });
+});
+
+test('catalog GraphQL query declares exact scalar types and needs only shallow depth', () => {
+  const q = core.CATALOG_QUERY;
+  assert.match(q, /query Catalog/);
+  assert.match(q, /\$order: OrderEnum/);
+  assert.match(q, /\$kind: AnimeKindString/);
+  assert.match(q, /\$status: AnimeStatusString/);
+  assert.match(q, /\$season: SeasonString/);
+  assert.match(q, /poster\s*\{\s*originalUrl\s+previewUrl\s*\}/);
+  assert.match(q, /airedOn\s*\{\s*year\s*\}/);
+  assert.equal(core.DETAIL_QUERY.includes('fandubbers'), true);
+  assert.equal(core.DETAIL_QUERY.includes('fansubbers'), true);
+  assert.equal(core.DETAIL_QUERY.includes('studios'), false);
+});
+
+test('catalog normalization handles relative posters, scores and missing fields', () => {
+  const items = core.normalizeCatalogResponse(
+    {
+      data: {
+        animes: [
+          {
+            id: '52991',
+            name: 'Sousou no Frieren',
+            russian: 'Фрирен',
+            kind: 'tv',
+            status: 'released',
+            season: 'fall_2023',
+            score: 9.24,
+            airedOn: { year: 2023 },
+            poster: {
+              originalUrl: '/uploads/poster/original.jpeg',
+              previewUrl: '/uploads/poster/preview.webp'
+            }
+          },
+          {
+            id: '2',
+            name: 'Second',
+            russian: '',
+            kind: 'movie',
+            status: 'anons',
+            season: null,
+            score: '0.0',
+            airedOn: { year: 2026 },
+            poster: { originalUrl: '/uploads/poster/only.jpeg' }
+          }
+        ]
+      }
+    },
+    'https://shikimori.rip',
+    'ru'
+  );
+  assert.equal(items.length, 2);
+  assert.equal(items[0].id, '52991');
+  assert.equal(items[0].title, 'Фрирен');
+  assert.equal(items[0].img, 'https://shikimori.rip/uploads/poster/preview.webp');
+  assert.equal(items[0].imgFallback, 'https://shikimori.rip/uploads/poster/original.jpeg');
+  assert.equal(items[0].year, 2023);
+  assert.equal(items[1].title, 'Second');
+  assert.equal(items[1].img, 'https://shikimori.rip/uploads/poster/only.jpeg');
+  assert.equal(items[1].imgFallback, 'https://shikimori.rip/uploads/poster/only.jpeg');
+  assert.deepEqual(core.normalizeCatalogResponse({ data: { animes: null } }, 'https://shikimori.rip', 'ru'), []);
+});
+
+test('GraphQL errors are surfaced and missing data is empty', () => {
+  assert.equal(core.extractGraphQLError({ data: null, errors: [{ message: 'boom' }] }), 'boom');
+  assert.equal(core.extractGraphQLError({ data: { animes: [] } }), '');
+  assert.equal(core.extractGraphQLError(null), '');
+});
+
+test('TMDB mappings pick the right direction, media type and MAL id', () => {
+  assert.deepEqual(
+    core.pickForwardTmdbMapping({ themoviedb: 209867, 'themoviedb-season': 1, media: 'TV' }),
+    { tmdbId: 209867, season: 1 }
+  );
+  assert.equal(core.pickForwardTmdbMapping(null), null);
+  assert.equal(core.pickForwardTmdbMapping({ themoviedb: null }), null);
+
+  const reverse = [
+    { myanimelist: 500, media: 'MOVIE', themoviedb: 10, 'themoviedb-season': null },
+    { myanimelist: 600, media: 'TV', themoviedb: 10, 'themoviedb-season': 2 },
+    { myanimelist: 52991, media: 'TV', themoviedb: 10, 'themoviedb-season': 1 }
+  ];
+  assert.equal(core.pickReverseTmdbMapping(reverse, 'tv'), '52991');
+  assert.equal(core.pickReverseTmdbMapping(reverse, 'movie'), '500');
+  assert.equal(core.pickReverseTmdbMapping([], 'tv'), '');
+  assert.equal(core.pickReverseTmdbMapping([{ media: 'TV' }], 'tv'), '');
+});
+
+test('title matching rejects ambiguity, wrong year and incompatible kind', () => {
+  assert.equal(core.cleanName('Frieren Season 2'), 'Frieren');
+  assert.equal(core.cleanName('Frieren Part 1.5'), 'Frieren');
+  assert.equal(core.normalizeTitle('Ёжик — Part 1!'), 'ежик part 1');
+
+  const items = [
+    { id: '1', name: 'Frieren', russian: 'Фрирен', english: 'Frieren', kind: 'tv', airedOn: { year: 2023 } },
+    { id: '2', name: 'Frieren', russian: 'Фрирен', english: 'Frieren', kind: 'movie', airedOn: { year: 2023 } }
+  ];
+  const match = core.findConfidentMatch(
+    items,
+    { titles: ['Frieren'], year: 2023, method: 'tv' }
+  );
+  assert.equal(match.id, '1');
+
+  assert.equal(
+    core.findConfidentMatch(items, { titles: ['Frieren'], year: 2010, method: 'tv' }),
+    null
+  );
+  assert.equal(
+    core.findConfidentMatch(items, { titles: ['Unknown'], year: 2023, method: 'tv' }),
+    null
+  );
+  assert.equal(
+    core.findConfidentMatch([items[0], { ...items[0], id: '3' }], {
+      titles: ['Frieren'],
+      year: 2023,
+      method: 'tv'
+    }),
+    null
+  );
+});
+
+test('isAnimeMetadata detects Japanese animation only', () => {
+  assert.equal(core.isAnimeMetadata({ genre_ids: [16, 18], original_language: 'ja' }), true);
+  assert.equal(core.isAnimeMetadata({ genres: [{ id: 16 }], original_language: 'ja' }), true);
+  assert.equal(core.isAnimeMetadata({ genre_ids: [16], original_language: 'en' }), false);
+  assert.equal(core.isAnimeMetadata({ genre_ids: [28], original_language: 'ja' }), false);
+  assert.equal(core.isAnimeMetadata(null), false);
+});
+
+test('detail normalization keeps score, fandubbers and fansubbers only', () => {
+  const detail = core.normalizeDetail(
+    {
+      data: {
+        animes: [
+          {
+            id: '52991',
+            score: 9.24,
+            fandubbers: ['AniStar', 'AniLibria'],
+            fansubbers: ['Crunchyroll'],
+            studios: [{ name: 'Madhouse' }]
+          }
+        ]
+      }
+    },
+    '52991'
+  );
+  assert.deepEqual(detail, {
+    id: '52991',
+    score: 9.24,
+    fandubbers: ['AniStar', 'AniLibria'],
+    fansubbers: ['Crunchyroll']
+  });
+  assert.deepEqual(core.normalizeDetail({ data: { animes: [] } }, '1'), {
+    id: '1',
+    score: 0,
+    fandubbers: [],
+    fansubbers: []
+  });
+});
+
+test('genres keep anime entries with russian labels and string ids', () => {
+  const genres = core.normalizeGenreList([
+    { id: 1, name: 'Action', russian: 'Экшен', entry_type: 'Anime' },
+    { id: 2, name: 'Police', russian: 'Полиция', entry_type: 'Manga' },
+    { id: 3, name: 'Drama', russian: '', entry_type: 'Anime' }
+  ]);
+  assert.deepEqual(genres, [
+    { id: '1', title: 'Экшен' },
+    { id: '3', title: 'Drama' }
+  ]);
+});
+
+test('persistent cache helpers prune expired and excess entries safely', () => {
+  const now = 1000000;
+  const value = {
+    old: { savedAt: 1 },
+    a: { savedAt: now - 1000, v: 1 },
+    b: { savedAt: now - 10, v: 2 },
+    c: { savedAt: now - 500, v: 3 }
+  };
+  const pruned = core.pruneCache(value, now, 5000, 2);
+  assert.deepEqual(Object.keys(pruned).sort(), ['b', 'c']);
+  assert.deepEqual(core.readCacheJson('{bad'), {});
+  assert.deepEqual(core.readCacheJson('{"a":1}'), { a: 1 });
+  assert.deepEqual(core.readCacheJson('[]'), {});
+});
+
+test('Kodik results normalize into voices, seasons and episodes', () => {
+  const voices = core.normalizeKodikResults([
+    {
+      translation: { id: 923, title: 'AnimeVost', type: 'voice' },
+      quality: '720p',
+      seasons: {
+        '2': { episodes: { '2': '//kodikplayer.com/seria/2/b/720p', '1': '//kodikplayer.com/seria/1/a/720p' } },
+        '1': { episodes: { '10': '//kodikplayer.com/seria/10/c/720p' } }
+      }
+    },
+    {
+      translation: { id: 1291, title: 'Crunchyroll', type: 'subtitles' },
+      quality: '720p',
+      link: '//kodikplayer.com/seria/20/d/720p'
+    },
+    { translation: {}, quality: '480p' }
+  ]);
+  assert.equal(voices.length, 2);
+  assert.equal(voices[0].title, 'AnimeVost');
+  assert.equal(voices[0].type, 'voice');
+  assert.deepEqual(voices[0].seasons, [
+    { season: 1, episodes: [{ episode: 10, link: 'https://kodikplayer.com/seria/10/c/720p' }] },
+    {
+      season: 2,
+      episodes: [
+        { episode: 1, link: 'https://kodikplayer.com/seria/1/a/720p' },
+        { episode: 2, link: 'https://kodikplayer.com/seria/2/b/720p' }
+      ]
+    }
+  ]);
+  assert.equal(voices[1].title, 'Crunchyroll (субтитры)');
+  assert.deepEqual(voices[1].seasons, [
+    { season: 1, episodes: [{ episode: 1, link: 'https://kodikplayer.com/seria/20/d/720p' }] }
+  ]);
+  assert.deepEqual(core.normalizeKodikResults(null), []);
+});
+
+test('Kodik search URL and player commands are well formed', () => {
+  const byId = core.buildKodikSearchUrl('tok', { shikimoriId: '52991', title: 'Frieren' });
+  assert.match(byId, /^https:\/\/kodik-api\.com\/search\?/);
+  assert.match(byId, /token=tok/);
+  assert.match(byId, /shikimori_id=52991/);
+  assert.match(byId, /with_episodes=true/);
+  assert.equal(byId.includes('title='), false);
+
+  const byTitle = core.buildKodikSearchUrl('tok', { title: 'Фрирен / Frieren' });
+  assert.match(byTitle, /title=/);
+  assert.equal(byTitle.includes('shikimori_id='), false);
+
+  assert.deepEqual(core.kodikCommand('play'), { key: 'kodik_player_api', value: { method: 'play' } });
+  assert.deepEqual(core.kodikCommand('seek', { seconds: 90 }), {
+    key: 'kodik_player_api',
+    value: { method: 'seek', seconds: 90 }
+  });
+  assert.equal(core.formatTime(0), '00:00');
+  assert.equal(core.formatTime(90), '01:30');
+  assert.equal(core.formatTime(3661), '1:01:01');
+});
+
+test('escapeHtml protects external Shikimori/Kodik strings', () => {
+  assert.equal(core.escapeHtml('<img src=x onerror="a&\'b">'), '&lt;img src=x onerror=&quot;a&amp;&#039;b&quot;&gt;');
+  assert.equal(core.escapeHtml(null), '');
+});
