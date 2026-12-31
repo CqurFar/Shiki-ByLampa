@@ -595,6 +595,14 @@ test('ADD player sources parse and pick highest allowed quality', () => {
   ];
   const html = '<style>.x{}</style><script>var sources = ' + JSON.stringify(sources) + ';</script>';
   assert.equal(core.parseAddSources(html).length, 4);
+  assert.deepEqual(
+    core.getAddSourceCandidates(sources).map(c => [c.quality, c.url]),
+    [
+      ['1080p', 'https://ru-2.quantum-phantom-moon.ru/s/2/route/?m=3&r=4'],
+      ['720p', 'https://ru-3.quantum-phantom-moon.ru/s/3/route/?m=5&r=6'],
+      ['360p', 'https://ru-1.quantum-phantom-moon.ru/s/1/route/?m=1&r=2']
+    ]
+  );
   const best = core.pickBestAddSource(core.parseAddSources(html));
   assert.equal(best.quality, '1080p');
   assert.equal(best.url, 'https://ru-2.quantum-phantom-moon.ru/s/2/route/?m=3&r=4');

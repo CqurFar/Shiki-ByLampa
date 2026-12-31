@@ -945,23 +945,32 @@
     }
   }
 
-  function pickBestAddSource(sources) {
-    if (!Array.isArray(sources)) return null;
-    var best = null;
-    var bestQuality = -1;
+  function getAddSourceCandidates(sources) {
+    if (!Array.isArray(sources)) return [];
+    var list = [];
+    var seen = {};
     for (var i = 0; i < sources.length; i++) {
       var item = sources[i] || {};
       var url = String(item.src || '');
-      if (!isAllowedAddStreamUrl(url)) continue;
+      if (!isAllowedAddStreamUrl(url) || seen[url]) continue;
+      seen[url] = true;
       var label = String(item.label || '');
-      var quality = parseInt(label, 10);
-      if (!isFinite(quality) || quality < 0) quality = 0;
-      if (!best || quality > bestQuality) {
-        best = { url: url, quality: label || String(quality) };
-        bestQuality = quality;
-      }
+      var score = parseInt(label, 10);
+      if (!isFinite(score) || score < 0) score = 0;
+      list.push({ url: url, quality: label || String(score), score: score, index: i });
     }
-    return best;
+    list.sort(function (a, b) {
+      if (a.score !== b.score) return b.score - a.score;
+      return a.index - b.index;
+    });
+    return list.map(function (entry) {
+      return { url: entry.url, quality: entry.quality };
+    });
+  }
+
+  function pickBestAddSource(sources) {
+    var candidates = getAddSourceCandidates(sources);
+    return candidates.length ? candidates[0] : null;
   }
 
   function normalizeAddVoices(html) {
@@ -1082,26 +1091,52 @@
       return { abort: function () {} };
     }
     var finished = false;
-    var active = xhrRequest('GET', 'https://r.jina.ai/' + link, null, {
+    var active = null;
+    function finish(err, result) {
+      if (finished) return;
+      finished = true;
+      callback(err, result);
+    }
+    function probe(candidates, index) {
+      if (finished) return;
+      if (index >= candidates.length) {
+        finish('sources', null);
+        return;
+      }
+      var candidate = candidates[index];
+      active = xhrRequest('GET', candidate.url, null, {
+        timeout: 4000,
+        headers: { Range: 'bytes=0-0' }
+      }, function (err, text, status) {
+        if (finished) return;
+        active = null;
+        if (!err && status >= 200 && status < 300) {
+          finish(null, candidate);
+          return;
+        }
+        probe(candidates, index + 1);
+      });
+    }
+    active = xhrRequest('GET', 'https://r.jina.ai/' + link, null, {
       timeout: 20000,
       headers: { 'x-return-format': 'html', 'x-no-cache': 'true' }
     }, function (err, text, status) {
       if (finished) return;
-      finished = true;
+      active = null;
       if (err) {
-        callback(err, null);
+        finish(err, null);
         return;
       }
       if (status < 200 || status >= 300) {
-        callback('http:' + status, null);
+        finish('http:' + status, null);
         return;
       }
-      var best = pickBestAddSource(parseAddSources(text));
-      if (!best) {
-        callback('sources', null);
+      var candidates = getAddSourceCandidates(parseAddSources(text));
+      if (!candidates.length) {
+        finish('sources', null);
         return;
       }
-      callback(null, best);
+      probe(candidates, 0);
     });
     return {
       abort: function () {
@@ -1172,6 +1207,7 @@
     isAddPlayerUrl: isAddPlayerUrl,
     isAllowedAddStreamUrl: isAllowedAddStreamUrl,
     parseAddSources: parseAddSources,
+    getAddSourceCandidates: getAddSourceCandidates,
     pickBestAddSource: pickBestAddSource,
     normalizeAddVoices: normalizeAddVoices,
     buildKodikSearchUrl: buildKodikSearchUrl,
@@ -2647,37 +2683,53 @@
 
       var column = $('<div class="shikimori-player__col shikimori-player__col-voices"></div>');
       var header = $('<div class="shikimori-player__section-head"></div>');
-      header.append($('<div class="shikimori-player__label"></div>').text('Озвучка для серии ' + padEpisode(selectedEpisode)));
-      header.append($('<div class="shikimori-player__meta"></div>').text('Выбрано: ' + available.length));
+      header.append($('<div class="shikimori-player__label"></div>').text('Перевод'));
+      header.append($('<div class="shikimori-player__meta"></div>').text('Доступно: ' + available.length));
       column.append(header);
 
       var list = $('<div class="shikimori-player__voice-list"></div>');
       if (!available.length) {
-        list.append($('<div class="shikimori-player__message"></div>').text('Для этой серии пока нет озвучки'));
+        list.append($('<div class="shikimori-player__message"></div>').text('Для этой серии пока нет перевода'));
       }
+      var dubs = [];
+      var subs = [];
       for (var i = 0; i < available.length; i++) {
-        (function (entry) {
-          var row = $('<div class="shikimori-player__voice selector"></div>');
-          var key = voiceKey(entry);
-          row.attr('data-voice-key', key);
-          if (key === selectedVoiceKey) row.addClass('active');
-          row.append($('<span class="shikimori-player__voice-name"></span>').text(entry.title));
-          var coverage = $('<span class="shikimori-player__voice-coverage"></span>').text(entry.coverageLabel);
-          if (entry.complete) coverage.addClass('is-complete');
-          row.append(coverage);
-          row.on('hover:focus', function () {
-            last = row[0];
-            try { scroll.update(row, true); } catch (e) {}
-          });
-          row.on('hover:enter', function () {
-            chosenVoiceKey = key;
-            selectedVoiceKey = key;
-            saveVoice(key);
-            renderAll('watch');
-          });
-          list.append(row);
-        })(available[i]);
+        if (available[i].type === 'subtitles') subs.push(available[i]);
+        else dubs.push(available[i]);
       }
+      function appendGroup(title, entries) {
+        if (!entries.length) return;
+        var group = $('<div class="shikimori-player__group"></div>');
+        group.append($('<div class="shikimori-player__group-label"></div>').text(title));
+        var groupList = $('<div class="shikimori-player__voice-list"></div>');
+        for (var j = 0; j < entries.length; j++) {
+          (function (entry) {
+            var row = $('<div class="shikimori-player__voice selector"></div>');
+            var key = voiceKey(entry);
+            row.attr('data-voice-key', key);
+            if (key === selectedVoiceKey) row.addClass('active');
+            row.append($('<span class="shikimori-player__voice-name"></span>').text(entry.title));
+            var coverage = $('<span class="shikimori-player__voice-coverage"></span>').text(entry.coverageLabel);
+            if (entry.complete) coverage.addClass('is-complete');
+            row.append(coverage);
+            row.on('hover:focus', function () {
+              last = row[0];
+              try { scroll.update(row, true); } catch (e) {}
+            });
+            row.on('hover:enter', function () {
+              chosenVoiceKey = key;
+              selectedVoiceKey = key;
+              saveVoice(key);
+              renderAll('watch');
+            });
+            groupList.append(row);
+          })(entries[j]);
+        }
+        group.append(groupList);
+        list.append(group);
+      }
+      appendGroup('Озвучка', dubs);
+      appendGroup('Субтитры', subs);
       column.append(list);
 
       var actions = $('<div class="shikimori-player__actions"></div>');
@@ -2796,7 +2848,7 @@
         findVoice(available, chosenVoiceKey) ||
         available[0] || null;
       if (!voice) {
-        Lampa.Noty.show('Для этой серии нет озвучки');
+        Lampa.Noty.show('Для этой серии нет перевода');
         return;
       }
       var link = voice.episodeLinks[String(selectedEpisode)];
@@ -3207,7 +3259,7 @@
     ".LMEShikimori-head.torrent-filter .simple-button.focus,.LMEShikimori-head.torrent-filter .simple-button.hover{background:#fff;color:#1d1f20}" +
     ".LMEShikimori-empty{padding:3em 1.5em}.LMEShikimori-empty__title{font-size:1.4em;margin-bottom:1.2em}.LMEShikimori-empty .simple-button{display:inline-block}" +
     ".LMEShikimori .card__type{position:absolute;left:-.3em;top:-.4em;padding:.4em;background:#ff4242;color:#fff;font-size:.8em;border-radius:.3em;max-width:85%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;z-index:2}" +
-    ".LMEShikimori .card__vote{position:absolute;right:.2em;top:-.4em;padding:.4em;background:#0a0a0a;color:#fff;font-size:.8em;border-radius:.3em;z-index:2}" +
+    ".LMEShikimori .card__vote{position:absolute;right:.2em;top:-.4em;bottom:auto;height:auto;padding:.4em;background:#0a0a0a;color:#fff;font-size:.8em;border-radius:.3em;z-index:2}" +
     ".LMEShikimori .card__season{position:absolute;left:-.3em;top:3.4em;padding:.4em;background:#05f;color:#fff;font-size:.8em;border-radius:.3em;max-width:85%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;z-index:2}" +
     ".LMEShikimori .card__status{position:absolute;left:-.3em;bottom:1em;padding:.4em;color:#000;font-size:.8em;border-radius:.3em;max-width:85%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;z-index:2}" +
     ".LMEShikimori .card__status--ongoing{background:#57f570;color:#17491c}" +
@@ -3237,6 +3289,9 @@
     ".shikimori-player__episode.focus{box-shadow:0 0 0 .12em #fff;background-color:rgba(255,255,255,.22);color:#fff}" +
     ".shikimori-player__episode.active.focus{background-color:#05f;color:#fff}" +
     ".shikimori-player__voice-list{display:flex;flex-direction:column}" +
+    ".shikimori-player__group{margin-bottom:.9em}" +
+    ".shikimori-player__group:last-child{margin-bottom:0}" +
+    ".shikimori-player__group-label{font-size:.95em;color:rgba(255,255,255,.65);font-weight:500;margin:0 0 .3em}" +
     ".shikimori-player__voice{display:flex;justify-content:space-between;align-items:center;padding:.55em .8em;margin:.18em 0;background:rgba(255,255,255,.06);border-radius:.4em;color:rgba(255,255,255,.88);font-size:1em}" +
     ".shikimori-player__voice.active{background:#ff4242;color:#fff}" +
     ".shikimori-player__voice.focus{background-color:rgba(255,255,255,.16);box-shadow:0 0 0 .1em rgba(255,255,255,.9)}" +
