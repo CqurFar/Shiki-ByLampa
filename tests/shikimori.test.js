@@ -564,26 +564,63 @@ test('ADD player list parsing builds voices and sorts Russian dubs first', () =>
     '<select id="player-select">',
     '<option data-key="Alloha" data-url="https://roar-as.stravers.live?x=1">Alloha</option>',
     '<option data-key="ADD|Без перевода|—|SubsPlease" data-url="https://player.animedlyadolboebov.ru/200" data-episodes="' + eps + '">ADD · Без перевода</option>',
+    '<option data-key="ADD|Озвучка|EN|EnglishDub" data-url="https://player.animedlyadolboebov.ru/202" data-episodes="' + eps + '">ADD · Озвучка · EN</option>',
     '<option data-key="ADD|Озвучка|RU|AniStar" data-url="https://player.animedlyadolboebov.ru/101" data-episodes="' + eps + '">ADD · Озвучка · RU · AniStar</option>',
     '<option data-key="ADD|Субтитры|EN" data-url="https://player.animedlyadolboebov.ru/301">ADD · Субтитры · EN</option>',
     '<option data-key="ADD|Озвучка|RU|Bad" data-url="https://evil.example/1">Bad</option>',
     '</select>'
   ].join('');
   const voices = core.normalizeAddVoices(html);
-  assert.equal(voices.length, 3);
+  assert.equal(voices.length, 2);
   assert.equal(voices[0].title, 'AniStar');
   assert.equal(voices[0].type, 'voice');
   assert.equal(voices[0].provider, 'add');
   assert.equal(voices[0].id, 'add:ADD|Озвучка|RU|AniStar');
+  assert.equal(voices[0].airedEpisodes, 2);
   assert.deepEqual(
     voices[0].seasons[0].episodes.map(e => [e.episode, e.link]),
     [[1, 'https://player.animedlyadolboebov.ru/101'], [2, 'https://player.animedlyadolboebov.ru/102']]
   );
-  assert.equal(voices[1].title, 'SubsPlease (Без перевода)');
-  assert.equal(voices[2].title, 'Субтитры EN');
-  assert.equal(voices[2].type, 'subtitles');
-  assert.equal(voices[2].seasons[0].episodes[0].episode, 1);
+  assert.equal(voices[1].title, 'Субтитры EN');
+  assert.equal(voices[1].type, 'subtitles');
+  assert.equal(voices[1].airedEpisodes, 2);
+  assert.equal(voices[1].seasons[0].episodes[0].episode, 1);
   assert.deepEqual(core.normalizeAddVoices('<select></select>'), []);
+  const movie = core.normalizeAddVoices('<div data-single-episode="true"><select><option data-key="ADD|Озвучка|RU|FilmDub" data-url="https://player.animedlyadolboebov.ru/401">FilmDub</option></select></div>');
+  assert.equal(movie.length, 1);
+  assert.equal(movie[0].singleEpisode, true);
+});
+
+test('translation completion separates fin and wip categories', () => {
+  const link = n => 'https://player.animedlyadolboebov.ru/' + n;
+  const voices = [
+    { id: 'full', title: 'Full', type: 'voice', airedEpisodes: 3, seasons: [{ season: 1, episodes: [1, 2, 3].map(n => ({ episode: n, link: link(n) })) }] },
+    { id: 'wip', title: 'Wip', type: 'voice', airedEpisodes: 3, seasons: [{ season: 1, episodes: [1, 2].map(n => ({ episode: n, link: link(n + 10) })) }] },
+    { id: 'subs', title: 'Subs', type: 'subtitles', airedEpisodes: 3, seasons: [{ season: 1, episodes: [1, 2, 3].map(n => ({ episode: n, link: link(n + 20) })) }] },
+    { id: 'movie', title: 'MovieDub', type: 'voice', airedEpisodes: 2, singleEpisode: true, seasons: [{ season: 1, episodes: [{ episode: 1, link: link(99) }] }] }
+  ];
+  const selection = core.buildKodikSelection(voices);
+  const full = selection.voices.find(v => v.title === 'Full');
+  const wip = selection.voices.find(v => v.title === 'Wip');
+  const subs = selection.voices.find(v => v.title === 'Subs');
+  const movie = selection.voices.find(v => v.title === 'MovieDub');
+  assert.equal(full.finished, true);
+  assert.equal(wip.finished, false);
+  assert.equal(wip.coverageLabel, '01–02 из 03');
+  assert.equal(subs.finished, true);
+  assert.equal(movie.complete, false);
+  assert.equal(movie.finished, true);
+});
+
+test('Kodik normalization drops irrelevant Без перевода and non-subtitle EN entries', () => {
+  const raw = [
+    { translation: { id: 1, title: 'AniStar', type: 'voice' }, link: 'https://kodikplayer.com/seria/1/a/720p' },
+    { translation: { id: 2, title: 'X (Без перевода)', type: 'voice' }, link: 'https://kodikplayer.com/seria/2/b/720p' },
+    { translation: { id: 3, title: 'Dub EN', type: 'voice' }, link: 'https://kodikplayer.com/seria/3/c/720p' },
+    { translation: { id: 4, title: 'EN', type: 'subtitles' }, link: 'https://kodikplayer.com/seria/4/d/720p' },
+    { translation: { id: 5, title: 'AniStar', type: 'subtitles' }, link: 'https://kodikplayer.com/seria/5/e/720p' }
+  ];
+  assert.deepEqual(core.normalizeKodikResults(raw).map(v => v.title), ['AniStar', 'EN (субтитры)', 'AniStar (субтитры)']);
 });
 
 test('ADD player sources parse and pick highest allowed quality', () => {

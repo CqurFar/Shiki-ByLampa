@@ -642,15 +642,18 @@
 
     var union = {};
     var entries = [];
+    var airedEpisodes = 0;
     for (i = 0; i < voices.length; i++) {
       var item = voices[i] || {};
       var links = voiceMaps[i][mainSeason] || {};
       var nums = Object.keys(links).map(Number).filter(function (n) { return n > 0; }).sort(function (a, b) { return a - b; });
       var n;
       for (n = 0; n < nums.length; n++) union[nums[n]] = true;
+      if (Number(item.airedEpisodes) > airedEpisodes) airedEpisodes = Number(item.airedEpisodes);
     }
     var episodeNumbers = Object.keys(union).map(Number).filter(function (n) { return n > 0; }).sort(function (a, b) { return a - b; });
     var totalEpisodes = episodeNumbers.length ? episodeNumbers[episodeNumbers.length - 1] : 0;
+    if (airedEpisodes > totalEpisodes) totalEpisodes = airedEpisodes;
 
     for (i = 0; i < voices.length; i++) {
       var src = voices[i] || {};
@@ -660,6 +663,7 @@
       var first = numbers[0];
       var last = numbers[numbers.length - 1];
       var complete = totalEpisodes > 0 && numbers.length === totalEpisodes && first === 1 && last === totalEpisodes;
+      var finished = src.singleEpisode ? true : complete;
       var contiguous = numbers.length === last - first + 1;
       entries.push({
         id: src.id || '',
@@ -673,11 +677,13 @@
         first: first,
         last: last,
         complete: complete,
+        finished: finished,
         coverageLabel: formatCoverage(first, last, totalEpisodes, complete, contiguous, numbers.length)
       });
     }
 
     entries.sort(function (a, b) {
+      if (a.finished !== b.finished) return a.finished ? -1 : 1;
       if (a.complete !== b.complete) return a.complete ? -1 : 1;
       if (a.count !== b.count) return b.count - a.count;
       return a.originalIndex - b.originalIndex;
@@ -710,6 +716,10 @@
       var translation = item.translation || {};
       var title = cleanString(translation.title) || 'Оригинал';
       var type = translation.type === 'subtitles' ? 'subtitles' : 'voice';
+      if (type !== 'subtitles') {
+        if (/\(Без перевода\)/i.test(title)) continue;
+        if (/(^|[\s·|(])EN($|[\s)·|])/i.test(title)) continue;
+      }
       var seasons = [];
       var seasonsSource = item.seasons && typeof item.seasons === 'object' ? item.seasons : null;
       var seasonNum;
@@ -976,9 +986,29 @@
   function normalizeAddVoices(html) {
     if (!html || typeof html !== 'string') return [];
     var voices = [];
+    var order = 0;
+    var airedEpisodes = 0;
+    var singleEpisode = /data-single-episode\s*=\s*"true"/i.test(html);
+    var preRe = /<option\b([^>]*)>/gi;
+    var preMatch;
+    while ((preMatch = preRe.exec(html))) {
+      var preAttrs = preMatch[1] || '';
+      var preKey = preAttrs.match(/data-key\s*=\s*"([^"]*)"/i);
+      if (!preKey || decodeHtmlEntities(preKey[1]).replace(/^\s+|\s+$/g, '').indexOf('ADD|') !== 0) continue;
+      var preEps = preAttrs.match(/data-episodes\s*=\s*"([^"]*)"/i);
+      if (!preEps) continue;
+      try {
+        var preMap = JSON.parse(decodeHtmlEntities(preEps[1])) || {};
+        for (var preNum in preMap) {
+          if (!hasOwn(preMap, preNum)) continue;
+          var preVal = parseInt(preNum, 10);
+          if (preVal > airedEpisodes) airedEpisodes = preVal;
+        }
+      } catch (e) {}
+    }
+    if (singleEpisode && !airedEpisodes) airedEpisodes = 1;
     var optionRe = /<option\b([^>]*)>([\s\S]*?)<\/option>/gi;
     var match;
-    var order = 0;
     while ((match = optionRe.exec(html))) {
       var attrs = match[1] || '';
       var keyMatch = attrs.match(/data-key\s*=\s*"([^"]*)"/i);
@@ -989,6 +1019,8 @@
       var kind = parts[1] || '';
       var lang = parts[2] || '';
       var author = parts.length > 3 ? parts.slice(3).join('|') : '';
+      if (kind === 'Без перевода') continue;
+      if (kind !== 'Субтитры' && /(^|[^A-Z])EN([^A-Z]|$)/i.test(lang)) continue;
       var title;
       if (kind === 'Субтитры' && !author) {
         title = 'Субтитры' + (lang && lang !== '—' ? ' ' + lang : '');
@@ -1033,7 +1065,7 @@
       if (kind === 'Озвучка' && lang === 'RU') priority = 0;
       else if (kind === 'Озвучка') priority = 1;
       else if (kind === 'Субтитры' && lang === 'RU') priority = 2;
-      else if (kind === 'Без перевода') priority = 3;
+      else if (kind === 'Субтитры') priority = 3;
       voices.push({
         id: 'add:' + key,
         title: title,
@@ -1042,7 +1074,9 @@
         seasons: [{ season: 1, episodes: episodes }],
         provider: 'add',
         priority: priority,
-        order: order++
+        order: order++,
+        airedEpisodes: airedEpisodes,
+        singleEpisode: singleEpisode
       });
     }
     voices.sort(function (a, b) {
@@ -2684,7 +2718,7 @@
 
       var column = $('<div class="shikimori-player__col shikimori-player__col-voices"></div>');
       var header = $('<div class="shikimori-player__section-head"></div>');
-      header.append($('<div class="shikimori-player__label"></div>').text('Перевод'));
+      header.append($('<div class="shikimori-player__label shikimori-player__label--main"></div>').text('Локализация'));
       header.append($('<div class="shikimori-player__meta"></div>').text('Доступно: ' + available.length));
       column.append(header);
 
@@ -2692,11 +2726,20 @@
       if (!available.length) {
         list.append($('<div class="shikimori-player__message"></div>').text('Для этой серии пока нет перевода'));
       }
-      var dubs = [];
-      var subs = [];
+      var dubsFin = [];
+      var dubsWip = [];
+      var subsFin = [];
+      var subsWip = [];
       for (var i = 0; i < available.length; i++) {
-        if (available[i].type === 'subtitles') subs.push(available[i]);
-        else dubs.push(available[i]);
+        var entry = available[i];
+        var isFin = entry.finished === true || (entry.finished === undefined && entry.complete === true);
+        if (entry.type === 'subtitles') {
+          if (isFin) subsFin.push(entry);
+          else subsWip.push(entry);
+        } else {
+          if (isFin) dubsFin.push(entry);
+          else dubsWip.push(entry);
+        }
       }
       function appendGroup(title, entries) {
         if (!entries.length) return;
@@ -2729,8 +2772,10 @@
         group.append(groupList);
         list.append(group);
       }
-      appendGroup('Озвучка', dubs);
-      appendGroup('Субтитры', subs);
+      appendGroup('Озвучка (fin)', dubsFin);
+      appendGroup('Озвучка (wip)', dubsWip);
+      appendGroup('Субтитры (fin)', subsFin);
+      appendGroup('Субтитры (wip)', subsWip);
       column.append(list);
 
       var actions = $('<div class="shikimori-player__actions"></div>');
@@ -3283,6 +3328,7 @@
     ".shikimori-player__col-voices{flex:1 1 0;min-width:0}" +
     ".shikimori-player__section-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:.6em}" +
     ".shikimori-player__label{font-size:1.05em;color:rgba(255,255,255,.65);font-weight:500}" +
+    ".shikimori-player__label--main{font-size:1.45em;color:#fff;font-weight:700;letter-spacing:.01em}" +
     ".shikimori-player__meta{font-size:.85em;color:rgba(255,255,255,.4)}" +
     ".shikimori-player__episodes{display:flex;flex-wrap:wrap;margin:-.2em}" +
     ".shikimori-player__episode{display:inline-block;min-width:2.7em;text-align:center;margin:.2em;padding:.5em .4em;background:rgba(255,255,255,.08);border-radius:.4em;color:rgba(255,255,255,.85);font-size:1em}" +
@@ -3290,9 +3336,9 @@
     ".shikimori-player__episode.focus{box-shadow:0 0 0 .12em #fff;background-color:rgba(255,255,255,.22);color:#fff}" +
     ".shikimori-player__episode.active.focus{background-color:#05f;color:#fff}" +
     ".shikimori-player__voice-list{display:flex;flex-direction:column}" +
-    ".shikimori-player__group{margin-bottom:.9em}" +
+    ".shikimori-player__group{margin-bottom:1.1em}" +
     ".shikimori-player__group:last-child{margin-bottom:0}" +
-    ".shikimori-player__group-label{font-size:.95em;color:rgba(255,255,255,.65);font-weight:500;margin:0 0 .3em}" +
+    ".shikimori-player__group-label{font-size:.78em;color:rgba(255,255,255,.45);font-weight:700;margin:0 0 .35em;padding-bottom:.25em;border-bottom:1px solid rgba(255,255,255,.08);text-transform:uppercase;letter-spacing:.08em}" +
     ".shikimori-player__voice{display:flex;justify-content:space-between;align-items:center;padding:.55em .8em;margin:.18em 0;background:rgba(255,255,255,.06);border-radius:.4em;color:rgba(255,255,255,.88);font-size:1em}" +
     ".shikimori-player__voice.active{background:#ff4242;color:#fff}" +
     ".shikimori-player__voice.focus{background-color:rgba(255,255,255,.16);box-shadow:0 0 0 .1em rgba(255,255,255,.9)}" +
