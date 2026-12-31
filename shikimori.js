@@ -3143,7 +3143,7 @@
     });
   }
 
-  var SHIKIPLAYER_BUTTON_VISIBLE = false;
+  var SHIKIPLAYER_BUTTON_VISIBLE = true;
 
   function addShikiPlayerButton(e, shikimoriId) {
     if (!SHIKIPLAYER_BUTTON_VISIBLE) return;
