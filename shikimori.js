@@ -2527,6 +2527,7 @@
     var loaded = false;
     var resolveRequest = null;
     var loadingShown = false;
+    var sourceLabel = '';
     var VOICE_MAP_KEY = 'shikimori_voice_map_v1';
 
     var head = $('<div class="shikimori-player__head"></div>');
@@ -2586,7 +2587,9 @@
     function updateSubtitle() {
       if (!selection || !selection.voices.length) return;
       var seasonLabel = selection.season > 0 ? 'Сезон ' + selection.season : 'Спецвыпуски';
-      subtitleEl.text(seasonLabel + ' · серий: ' + selection.totalEpisodes);
+      var text = seasonLabel + ' · серий: ' + selection.totalEpisodes;
+      if (sourceLabel) text += ' · ' + sourceLabel;
+      subtitleEl.text(text);
     }
 
     function refreshController() {
@@ -2834,6 +2837,7 @@
     function finishLoad(list) {
       if (self.activity && self.activity.loader) self.activity.loader(false);
       voices = list || [];
+      sourceLabel = voices.length && voices[0].provider === 'add' ? 'ADD' : 'Kodik';
       seasons = getKodikSeasons(voices);
       selection = buildKodikSelection(voices);
       selectedSeason = selection.season;
