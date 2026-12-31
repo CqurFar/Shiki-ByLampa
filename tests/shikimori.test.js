@@ -555,6 +555,58 @@ test('Kodik stream helpers decode links, parse JSONP and enforce CDN allowlist',
   assert.match(core.buildJsonpProxyUrl('https://kodikplayer.com/ftor?type=seria&hash=abc&id=1'), /^https:\/\/json2jsonp\.com\/\?url=https%3A%2F%2Fkodikplayer\.com%2Fftor%3Ftype%3Dseria%26hash%3Dabc%26id%3D1&callback=/);
 });
 
+test('ADD player list parsing builds voices and sorts Russian dubs first', () => {
+  const eps = JSON.stringify({
+    '1': 'https://player.animedlyadolboebov.ru/101',
+    '2': 'https://player.animedlyadolboebov.ru/102'
+  }).replace(/"/g, '&quot;');
+  const html = [
+    '<select id="player-select">',
+    '<option data-key="Alloha" data-url="https://roar-as.stravers.live?x=1">Alloha</option>',
+    '<option data-key="ADD|Без перевода|—|SubsPlease" data-url="https://player.animedlyadolboebov.ru/200" data-episodes="' + eps + '">ADD · Без перевода</option>',
+    '<option data-key="ADD|Озвучка|RU|AniStar" data-url="https://player.animedlyadolboebov.ru/101" data-episodes="' + eps + '">ADD · Озвучка · RU · AniStar</option>',
+    '<option data-key="ADD|Субтитры|EN" data-url="https://player.animedlyadolboebov.ru/301">ADD · Субтитры · EN</option>',
+    '<option data-key="ADD|Озвучка|RU|Bad" data-url="https://evil.example/1">Bad</option>',
+    '</select>'
+  ].join('');
+  const voices = core.normalizeAddVoices(html);
+  assert.equal(voices.length, 3);
+  assert.equal(voices[0].title, 'AniStar');
+  assert.equal(voices[0].type, 'voice');
+  assert.equal(voices[0].provider, 'add');
+  assert.equal(voices[0].id, 'add:ADD|Озвучка|RU|AniStar');
+  assert.deepEqual(
+    voices[0].seasons[0].episodes.map(e => [e.episode, e.link]),
+    [[1, 'https://player.animedlyadolboebov.ru/101'], [2, 'https://player.animedlyadolboebov.ru/102']]
+  );
+  assert.equal(voices[1].title, 'SubsPlease (Без перевода)');
+  assert.equal(voices[2].title, 'Субтитры EN');
+  assert.equal(voices[2].type, 'subtitles');
+  assert.equal(voices[2].seasons[0].episodes[0].episode, 1);
+  assert.deepEqual(core.normalizeAddVoices('<select></select>'), []);
+});
+
+test('ADD player sources parse and pick highest allowed quality', () => {
+  const sources = [
+    { label: '360p', src: 'https://ru-1.quantum-phantom-moon.ru/s/1/route/?m=1&r=2', type: 'video/mp4' },
+    { label: '1080p', src: 'https://ru-2.quantum-phantom-moon.ru/s/2/route/?m=3&r=4', type: 'video/mp4' },
+    { label: '720p', src: 'https://ru-3.quantum-phantom-moon.ru/s/3/route/?m=5&r=6', type: 'video/mp4' },
+    { label: '2160p', src: 'https://evil.example/x.mp4', type: 'video/mp4' }
+  ];
+  const html = '<style>.x{}</style><script>var sources = ' + JSON.stringify(sources) + ';</script>';
+  assert.equal(core.parseAddSources(html).length, 4);
+  const best = core.pickBestAddSource(core.parseAddSources(html));
+  assert.equal(best.quality, '1080p');
+  assert.equal(best.url, 'https://ru-2.quantum-phantom-moon.ru/s/2/route/?m=3&r=4');
+  assert.equal(core.isAddPlayerUrl('https://player.animedlyadolboebov.ru/5876182'), true);
+  assert.equal(core.isAddPlayerUrl('https://player.animedlyadolboebov.ru/5876182?x=1'), false);
+  assert.equal(core.isAddPlayerUrl('https://evil.example/5876182'), false);
+  assert.equal(core.isAllowedAddStreamUrl('https://ru-1.quantum-phantom-moon.ru/s/1/route/?m=1'), true);
+  assert.equal(core.isAllowedAddStreamUrl('http://ru-1.quantum-phantom-moon.ru/s/1'), false);
+  assert.deepEqual(core.parseAddSources('<html>no sources</html>'), []);
+  assert.equal(core.pickBestAddSource([]), null);
+});
+
 test('escapeHtml protects external Shikimori/Kodik strings', () => {
   assert.equal(core.escapeHtml('<img src=x onerror="a&\'b">'), '&lt;img src=x onerror=&quot;a&amp;&#039;b&quot;&gt;');
   assert.equal(core.escapeHtml(null), '');

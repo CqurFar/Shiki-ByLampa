@@ -912,6 +912,205 @@
     };
   }
 
+  var ADD_PLAYER_RE = /^https:\/\/player\.animedlyadolboebov\.ru\/\d+\/?$/i;
+  var ADD_STREAM_RE = /^https:\/\/([a-z0-9-]+\.)*quantum-phantom-moon\.ru\//i;
+  var ADD_MIRROR_URL = 'https://sakura.shikimori.site/animes/';
+
+  function isAddPlayerUrl(value) {
+    return ADD_PLAYER_RE.test(String(value || ''));
+  }
+
+  function isAllowedAddStreamUrl(value) {
+    return ADD_STREAM_RE.test(String(value || ''));
+  }
+
+  function decodeHtmlEntities(value) {
+    return String(value === null || value === undefined ? '' : value)
+      .replace(/&quot;|&#34;/gi, '"')
+      .replace(/&#39;|&#x27;/gi, "'")
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&amp;/gi, '&');
+  }
+
+  function parseAddSources(html) {
+    if (!html || typeof html !== 'string') return [];
+    var match = html.match(/var\s+sources\s*=\s*(\[[\s\S]*?\])\s*;/i);
+    if (!match) return [];
+    try {
+      var parsed = JSON.parse(match[1]);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function pickBestAddSource(sources) {
+    if (!Array.isArray(sources)) return null;
+    var best = null;
+    var bestQuality = -1;
+    for (var i = 0; i < sources.length; i++) {
+      var item = sources[i] || {};
+      var url = String(item.src || '');
+      if (!isAllowedAddStreamUrl(url)) continue;
+      var label = String(item.label || '');
+      var quality = parseInt(label, 10);
+      if (!isFinite(quality) || quality < 0) quality = 0;
+      if (!best || quality > bestQuality) {
+        best = { url: url, quality: label || String(quality) };
+        bestQuality = quality;
+      }
+    }
+    return best;
+  }
+
+  function normalizeAddVoices(html) {
+    if (!html || typeof html !== 'string') return [];
+    var voices = [];
+    var optionRe = /<option\b([^>]*)>([\s\S]*?)<\/option>/gi;
+    var match;
+    var order = 0;
+    while ((match = optionRe.exec(html))) {
+      var attrs = match[1] || '';
+      var keyMatch = attrs.match(/data-key\s*=\s*"([^"]*)"/i);
+      if (!keyMatch) continue;
+      var key = decodeHtmlEntities(keyMatch[1]).replace(/^\s+|\s+$/g, '');
+      if (key.indexOf('ADD|') !== 0) continue;
+      var parts = key.split('|');
+      var kind = parts[1] || '';
+      var lang = parts[2] || '';
+      var author = parts.length > 3 ? parts.slice(3).join('|') : '';
+      var title;
+      if (kind === 'Субтитры' && !author) {
+        title = 'Субтитры' + (lang && lang !== '—' ? ' ' + lang : '');
+      } else if (!author) {
+        title = kind || 'ADD';
+      } else {
+        title = author;
+      }
+      if (kind === 'Субтитры' && author) {
+        title += ' (субтитры' + (lang && lang !== '—' ? ' ' + lang : '') + ')';
+      } else if (kind === 'Озвучка' && lang && lang !== 'RU' && lang !== '—') {
+        title += ' · ' + lang;
+      } else if (kind && kind !== 'Озвучка' && kind !== 'Субтитры') {
+        title += ' (' + kind + (lang && lang !== '—' ? ' · ' + lang : '') + ')';
+      }
+      var episodesMap = {};
+      var episodesMatch = attrs.match(/data-episodes\s*=\s*"([^"]*)"/i);
+      if (episodesMatch) {
+        try {
+          episodesMap = JSON.parse(decodeHtmlEntities(episodesMatch[1])) || {};
+        } catch (e) {
+          episodesMap = {};
+        }
+      }
+      var episodes = [];
+      for (var epKey in episodesMap) {
+        if (!hasOwn(episodesMap, epKey)) continue;
+        var episodeNumber = parseInt(epKey, 10);
+        var episodeLink = String(episodesMap[epKey] || '');
+        if (episodeNumber > 0 && isAddPlayerUrl(episodeLink)) {
+          episodes.push({ episode: episodeNumber, link: episodeLink });
+        }
+      }
+      if (!episodes.length) {
+        var directMatch = attrs.match(/data-url\s*=\s*"([^"]*)"/i);
+        var directLink = directMatch ? decodeHtmlEntities(directMatch[1]) : '';
+        if (isAddPlayerUrl(directLink)) episodes.push({ episode: 1, link: directLink });
+      }
+      if (!episodes.length) continue;
+      episodes.sort(function (a, b) { return a.episode - b.episode; });
+      var priority = 4;
+      if (kind === 'Озвучка' && lang === 'RU') priority = 0;
+      else if (kind === 'Озвучка') priority = 1;
+      else if (kind === 'Субтитры' && lang === 'RU') priority = 2;
+      else if (kind === 'Без перевода') priority = 3;
+      voices.push({
+        id: 'add:' + key,
+        title: title,
+        type: kind === 'Субтитры' ? 'subtitles' : 'voice',
+        quality: '',
+        seasons: [{ season: 1, episodes: episodes }],
+        provider: 'add',
+        priority: priority,
+        order: order++
+      });
+    }
+    voices.sort(function (a, b) {
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      return a.order - b.order;
+    });
+    return voices;
+  }
+
+  function fetchAddVoices(shikimoriId, callback) {
+    var id = shikimoriId ? String(shikimoriId) : '';
+    if (!/^\d+$/.test(id)) {
+      callback('noid', []);
+      return { abort: function () {} };
+    }
+    var finished = false;
+    var active = xhrRequest('GET', ADD_MIRROR_URL + id + '/players', null, { timeout: 15000 }, function (err, text, status) {
+      if (finished) return;
+      finished = true;
+      if (err) {
+        callback(err, []);
+        return;
+      }
+      if (status < 200 || status >= 300) {
+        callback('http:' + status, []);
+        return;
+      }
+      var voices = normalizeAddVoices(text);
+      if (!voices.length) {
+        callback('empty', []);
+        return;
+      }
+      callback(null, voices);
+    });
+    return {
+      abort: function () {
+        finished = true;
+        if (active) active.abort();
+      }
+    };
+  }
+
+  function resolveAddStream(link, callback) {
+    if (!isAddPlayerUrl(link)) {
+      callback('link', null);
+      return { abort: function () {} };
+    }
+    var finished = false;
+    var active = xhrRequest('GET', 'https://r.jina.ai/' + link, null, {
+      timeout: 20000,
+      headers: { 'x-return-format': 'html', 'x-no-cache': 'true' }
+    }, function (err, text, status) {
+      if (finished) return;
+      finished = true;
+      if (err) {
+        callback(err, null);
+        return;
+      }
+      if (status < 200 || status >= 300) {
+        callback('http:' + status, null);
+        return;
+      }
+      var best = pickBestAddSource(parseAddSources(text));
+      if (!best) {
+        callback('sources', null);
+        return;
+      }
+      callback(null, best);
+    });
+    return {
+      abort: function () {
+        finished = true;
+        if (active) active.abort();
+      }
+    };
+  }
+
   function escapeHtml(value) {
     return String(value === null || value === undefined ? '' : value)
       .replace(/&/g, '&amp;')
@@ -970,6 +1169,11 @@
     pickBestKodikLink: pickBestKodikLink,
     buildKodikFtorUrl: buildKodikFtorUrl,
     buildJsonpProxyUrl: buildJsonpProxyUrl,
+    isAddPlayerUrl: isAddPlayerUrl,
+    isAllowedAddStreamUrl: isAllowedAddStreamUrl,
+    parseAddSources: parseAddSources,
+    pickBestAddSource: pickBestAddSource,
+    normalizeAddVoices: normalizeAddVoices,
     buildKodikSearchUrl: buildKodikSearchUrl,
     kodikCommand: kodikCommand,
     isKodikPlayUrl: isKodikPlayUrl,
@@ -1112,6 +1316,12 @@
     xhr.onabort = function () { finish('abort', '', 0); };
     if (opts.contentType) {
       try { xhr.setRequestHeader('Content-Type', opts.contentType); } catch (e) {}
+    }
+    if (opts.headers) {
+      for (var headerName in opts.headers) {
+        if (!hasOwn(opts.headers, headerName)) continue;
+        try { xhr.setRequestHeader(headerName, opts.headers[headerName]); } catch (e) {}
+      }
     }
     try {
       xhr.send(body === undefined ? null : body);
@@ -2570,7 +2780,9 @@
         item.continue_play = true;
         Lampa.Player.play(item);
       } catch (e) {
-        playFallback(voice.episodeLinks[String(selectedEpisode)], voice);
+        var fallbackLink = voice.episodeLinks[String(selectedEpisode)];
+        if (isKodikPlayUrl(fallbackLink)) playFallback(fallbackLink, voice);
+        else Lampa.Noty.show('Не удалось открыть плеер');
       }
     }
 
@@ -2585,7 +2797,8 @@
         return;
       }
       var link = voice.episodeLinks[String(selectedEpisode)];
-      if (!isKodikPlayUrl(link)) {
+      var addLink = isAddPlayerUrl(link);
+      if (!addLink && !isKodikPlayUrl(link)) {
         Lampa.Noty.show('Некорректная ссылка плеера');
         return;
       }
@@ -2596,28 +2809,46 @@
         Lampa.Loading.start(function () {
           abortResolve();
           refreshController();
-        }, 'Выбираем лучшее качество…');
+        }, addLink ? 'Загружаем видео…' : 'Выбираем лучшее качество…');
       } catch (e) {
         loadingShown = false;
       }
-      resolveRequest = resolveKodikStream(link, function (err, stream) {
+      var onResolved = function (err, stream) {
         resolveRequest = null;
         hideLoading();
         if (destroyed) return;
         if (err || !stream || !stream.url) {
+          if (addLink) {
+            Lampa.Noty.show('Не удалось получить видеопоток');
+            return;
+          }
           playFallback(link, voice);
           return;
         }
         playNative(stream, voice);
-      });
+      };
+      if (addLink) resolveRequest = resolveAddStream(link, onResolved);
+      else resolveRequest = resolveKodikStream(link, onResolved);
     }
 
-    this.create = function () {
-      scroll.minus();
-      scroll.append(content);
-      html.append(scroll.render(true));
-      body.append($('<div class="shikimori-player__message"></div>').text('Загрузка озвучек и серий…'));
-      if (self.activity && self.activity.loader) self.activity.loader(true);
+    function finishLoad(list) {
+      if (self.activity && self.activity.loader) self.activity.loader(false);
+      voices = list || [];
+      seasons = getKodikSeasons(voices);
+      selection = buildKodikSelection(voices);
+      selectedSeason = selection.season;
+      loaded = true;
+      if (!selection.voices.length || !selection.episodes.length) {
+        renderMessage('Видео для этого аниме не найдено');
+        return;
+      }
+      chosenVoiceKey = loadSavedVoice();
+      selectedEpisode = selection.episodes[0];
+      updateSubtitle();
+      renderAll('episode');
+    }
+
+    function loadKodikVoices() {
       request = fetchKodikVoices({
         shikimoriId: object.shikimori_id,
         animeTitle: object.anime_title,
@@ -2629,19 +2860,23 @@
           renderMessage('Не удалось подключиться к Kodik. Проверьте соединение');
           return;
         }
-        voices = list || [];
-        seasons = getKodikSeasons(voices);
-        selection = buildKodikSelection(voices);
-        selectedSeason = selection.season;
-        loaded = true;
-        if (!selection.voices.length || !selection.episodes.length) {
-          renderMessage('Видео для этого аниме не найдено');
+        finishLoad(list);
+      });
+    }
+
+    this.create = function () {
+      scroll.minus();
+      scroll.append(content);
+      html.append(scroll.render(true));
+      body.append($('<div class="shikimori-player__message"></div>').text('Загрузка озвучек и серий…'));
+      if (self.activity && self.activity.loader) self.activity.loader(true);
+      request = fetchAddVoices(object.shikimori_id, function (err, list) {
+        if (destroyed) return;
+        if (!err && list && list.length) {
+          finishLoad(list);
           return;
         }
-        chosenVoiceKey = loadSavedVoice();
-        selectedEpisode = selection.episodes[0];
-        updateSubtitle();
-        renderAll('episode');
+        loadKodikVoices();
       });
     };
 
