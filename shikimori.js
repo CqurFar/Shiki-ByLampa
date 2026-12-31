@@ -2908,7 +2908,10 @@
     });
   }
 
+  var SHIKIPLAYER_BUTTON_VISIBLE = false;
+
   function addShikiPlayerButton(e, shikimoriId) {
+    if (!SHIKIPLAYER_BUTTON_VISIBLE) return;
     if (!e.object || !e.object.activity) return;
     var root = e.object.activity.render();
     if (!root || !root.length) return;
