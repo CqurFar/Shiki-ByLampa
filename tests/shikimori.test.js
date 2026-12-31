@@ -498,6 +498,63 @@ test('TMDB search verdict accepts localized Russian title and rejects far year',
   assert.equal(core.pickTmdbSearchResult([{ id: 11, media_type: 'tv', name: 'Фрирен', first_air_date: '2001-01-01' }], { name: 'Фрирен', kind: 'tv', year: 2023 }), null);
 });
 
+test('Kodik selection supports multiple seasons, lowest tie-break and honest gap labels', () => {
+  const voices = [
+    {
+      id: '1', title: 'Voice A', type: 'voice', quality: '720p', seasons: [
+        { season: 2, episodes: [{ episode: 1, link: 'https://kodikplayer.com/seria/21/1/720p' }, { episode: 2, link: 'https://kodikplayer.com/seria/21/2/720p' }] },
+        { season: 1, episodes: [{ episode: 1, link: 'https://kodikplayer.com/seria/11/1/720p' }, { episode: 2, link: 'https://kodikplayer.com/seria/11/2/720p' }] }
+      ]
+    },
+    {
+      id: '2', title: 'Voice B', type: 'voice', quality: '720p', seasons: [
+        { season: 1, episodes: [{ episode: 1, link: 'https://kodikplayer.com/seria/12/1/720p' }, { episode: 2, link: 'https://kodikplayer.com/seria/12/2/720p' }] },
+        { season: 2, episodes: [{ episode: 1, link: 'https://kodikplayer.com/seria/22/1/720p' }, { episode: 2, link: 'https://kodikplayer.com/seria/22/2/720p' }] }
+      ]
+    }
+  ];
+  assert.deepEqual(core.getKodikSeasons(voices), [1, 2]);
+  const first = core.buildKodikSelection(voices);
+  assert.equal(first.season, 1);
+  assert.equal(first.voices[0].episodeLinks['1'], 'https://kodikplayer.com/seria/11/1/720p');
+  const second = core.buildKodikSelection(voices, 2);
+  assert.equal(second.season, 2);
+  assert.equal(second.voices[0].episodeLinks['1'], 'https://kodikplayer.com/seria/21/1/720p');
+
+  const gap = core.buildKodikSelection([
+    { id: '1', title: 'Gap Voice', type: 'voice', quality: '720p', seasons: [
+      { season: 1, episodes: [{ episode: 1, link: 'https://kodikplayer.com/seria/1/1/720p' }, { episode: 2, link: 'https://kodikplayer.com/seria/1/2/720p' }, { episode: 4, link: 'https://kodikplayer.com/seria/1/4/720p' }] }
+    ] }
+  ]);
+  assert.equal(gap.totalEpisodes, 4);
+  assert.equal(gap.voices[0].complete, false);
+  assert.equal(gap.voices[0].coverageLabel, '03 из 04');
+});
+
+test('Kodik stream helpers decode links, parse JSONP and enforce CDN allowlist', () => {
+  const encoded = 'Tg9rjO91HLQck29aj2ZrHO4cG29bT3DhHFR1kOfdGEZhThU1UBM4UuHrTECfGEUbVLCgUA1pWEChTBQ2UBUeU2C2WBG4Vg85UhI5GrRqHLZqWBQ0VBtqVONqVOU5HOG0HBMgGuDtUhwgULQ2UBQhUBMeThU2UK5bkLY6iOfhWu1pjutuHFV0Tu0hlBo';
+  const decoded = core.decodeKodikUrl(encoded);
+  assert.equal(decoded, 'https://cloud2.solodcdn.com/useruploads/351182fc-e1ac-4521-a9e3-261303e69687/9309b2bd4b92459b4ab4c9df4e12bee3:2026123110/360.mp4:hls:manifest.m3u8');
+  assert.equal(core.isAllowedStreamUrl(decoded), true);
+  assert.equal(core.isAllowedStreamUrl('https://evil.example/stream.m3u8'), false);
+  assert.equal(core.isAllowedStreamUrl('http://cloud2.solodcdn.com/a.m3u8'), false);
+
+  const parsed = core.parseJsonpPayload('cb({"links":{"720":[{"src":"' + encoded + '"}]}})');
+  assert.equal(parsed.links['720'][0].src, encoded);
+  assert.equal(core.parseJsonpPayload('not-jsonp'), null);
+  const best = core.pickBestKodikLink(parsed.links);
+  assert.equal(best.quality, '720');
+  assert.match(best.url, /cloud2\.solodcdn\.com/);
+  assert.equal(core.pickBestKodikLink({ '720': [{ src: 'bad' }], '480': [{ src: encoded }] }).quality, '480');
+
+  assert.equal(
+    core.buildKodikFtorUrl('https://kodikplayer.com/seria/1211977/d5a209e95d68094e346175d7357ef0c7/720p'),
+    'https://kodikplayer.com/ftor?type=seria&hash=d5a209e95d68094e346175d7357ef0c7&id=1211977'
+  );
+  assert.equal(core.buildKodikFtorUrl('https://evil.example/seria/1/abc/720p'), '');
+  assert.match(core.buildJsonpProxyUrl('https://kodikplayer.com/ftor?type=seria&hash=abc&id=1'), /^https:\/\/json2jsonp\.com\/\?url=https%3A%2F%2Fkodikplayer\.com%2Fftor%3Ftype%3Dseria%26hash%3Dabc%26id%3D1&callback=/);
+});
+
 test('escapeHtml protects external Shikimori/Kodik strings', () => {
   assert.equal(core.escapeHtml('<img src=x onerror="a&\'b">'), '&lt;img src=x onerror=&quot;a&amp;&#039;b&quot;&gt;');
   assert.equal(core.escapeHtml(null), '');

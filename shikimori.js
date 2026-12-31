@@ -549,13 +549,39 @@
     return num < 10 ? '0' + num : String(num);
   }
 
-  function formatCoverage(first, last, total, complete) {
+  function formatCoverage(first, last, total, complete, contiguous, count) {
     if (!first) return '';
+    if (complete === false && contiguous === false) return padEpisode(count) + ' из ' + padEpisode(total);
     var range = first === last ? padEpisode(first) : padEpisode(first) + '–' + padEpisode(last);
     return complete ? range : range + ' из ' + padEpisode(total);
   }
 
-  function buildKodikSelection(voices) {
+  function getKodikSeasons(voices) {
+    if (!Array.isArray(voices)) return [];
+    var found = {};
+    for (var i = 0; i < voices.length; i++) {
+      var voice = voices[i] || {};
+      var seasons = Array.isArray(voice.seasons) ? voice.seasons : [];
+      for (var s = 0; s < seasons.length; s++) {
+        var season = seasons[s] || {};
+        var seasonNum = Number(season.season);
+        if (!isFinite(seasonNum)) continue;
+        var episodes = Array.isArray(season.episodes) ? season.episodes : [];
+        for (var e = 0; e < episodes.length; e++) {
+          var episode = episodes[e] || {};
+          if (Number(episode.episode) > 0 && episode.link) {
+            found[seasonNum] = true;
+            break;
+          }
+        }
+      }
+    }
+    var all = Object.keys(found).map(Number).sort(function (a, b) { return a - b; });
+    var positive = all.filter(function (n) { return n > 0; });
+    return positive.length ? positive : all;
+  }
+
+  function buildKodikSelection(voices, requestedSeason) {
     if (!Array.isArray(voices) || !voices.length) {
       return { season: 0, totalEpisodes: 0, episodes: [], voices: [] };
     }
@@ -588,7 +614,7 @@
     var seasonKeys = Object.keys(seasonCounts).map(Number);
     var positive = seasonKeys.filter(function (num) { return num > 0; });
     var candidates = positive.length ? positive : seasonKeys;
-    var mainSeason = 0;
+    var mainSeason = -1;
     var bestCount = -1;
     for (i = 0; i < candidates.length; i++) {
       var key = candidates[i];
@@ -604,11 +630,15 @@
           }
         }
       }
-      if (countForSeason > bestCount || (countForSeason === bestCount && key > mainSeason)) {
+      if (countForSeason > bestCount || (countForSeason === bestCount && (mainSeason < 0 || key < mainSeason))) {
         bestCount = countForSeason;
         mainSeason = key;
       }
     }
+    if (requestedSeason !== undefined && requestedSeason !== null && hasOwn(seasonCounts, Number(requestedSeason))) {
+      mainSeason = Number(requestedSeason);
+    }
+    if (mainSeason < 0) mainSeason = 0;
 
     var union = {};
     var entries = [];
@@ -630,6 +660,7 @@
       var first = numbers[0];
       var last = numbers[numbers.length - 1];
       var complete = totalEpisodes > 0 && numbers.length === totalEpisodes && first === 1 && last === totalEpisodes;
+      var contiguous = numbers.length === last - first + 1;
       entries.push({
         id: src.id || '',
         title: src.title || '',
@@ -642,7 +673,7 @@
         first: first,
         last: last,
         complete: complete,
-        coverageLabel: formatCoverage(first, last, totalEpisodes, complete)
+        coverageLabel: formatCoverage(first, last, totalEpisodes, complete, contiguous, numbers.length)
       });
     }
 
@@ -778,6 +809,109 @@
     return 0;
   }
 
+  function decodeKodikUrl(src) {
+    if (!src) return '';
+    try {
+      var rotated = '';
+      for (var i = 0; i < src.length; i++) {
+        var ch = src.charAt(i);
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+          var code = ch.charCodeAt(0) + 18;
+          var limit = ch >= 'a' && ch <= 'z' ? 122 : 90;
+          if (code > limit) code -= 26;
+          rotated += String.fromCharCode(code);
+        } else {
+          rotated += ch;
+        }
+      }
+      while (rotated.length % 4) rotated += '=';
+      var decoded = atob(rotated);
+      if (decoded.indexOf('//') === 0) decoded = 'https:' + decoded;
+      return decoded;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function isAllowedStreamUrl(url) {
+    return /^https:\/\/([a-z0-9-]+\.)*(solodcdn\.com|kodik-cdn\.com|kodik-cdn\.net)\//i.test(String(url || ''));
+  }
+
+  function parseJsonpPayload(text) {
+    if (!text || typeof text !== 'string') return null;
+    var start = text.indexOf('(');
+    var end = text.lastIndexOf(')');
+    if (start < 0 || end <= start) return null;
+    try {
+      var parsed = JSON.parse(text.slice(start + 1, end));
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function pickBestKodikLink(links) {
+    if (!links || typeof links !== 'object') return null;
+    var qualities = Object.keys(links).filter(function (key) {
+      return /^\d+$/.test(key);
+    }).map(Number).sort(function (a, b) { return b - a; });
+    for (var i = 0; i < qualities.length; i++) {
+      var quality = qualities[i];
+      var list = links[String(quality)];
+      if (!Array.isArray(list)) continue;
+      for (var j = 0; j < list.length; j++) {
+        var src = list[j] && list[j].src;
+        var url = decodeKodikUrl(src);
+        if (isAllowedStreamUrl(url)) return { url: url, quality: String(quality) };
+      }
+    }
+    return null;
+  }
+
+  function buildKodikFtorUrl(link) {
+    var match = String(link || '').match(/^https:\/\/([a-z0-9-]+\.)?kodikplayer\.com\/(seria|serial|video|episode)\/(\d+)\/([a-zA-Z0-9]+)(?:\/|$)/i);
+    if (!match) return '';
+    return 'https://kodikplayer.com/ftor?type=' + match[2] + '&hash=' + match[4] + '&id=' + match[3];
+  }
+
+  function buildJsonpProxyUrl(target) {
+    return 'https://json2jsonp.com/?url=' + encodeURIComponent(target) + '&callback=shikimori_kodik_cb';
+  }
+
+  function resolveKodikStream(link, callback) {
+    var target = buildKodikFtorUrl(link);
+    if (!target) {
+      callback('link', null);
+      return { abort: function () {} };
+    }
+    var finished = false;
+    var active = xhrRequest('GET', buildJsonpProxyUrl(target), null, { timeout: 9000 }, function (err, text, status) {
+      if (finished) return;
+      finished = true;
+      if (err) {
+        callback(err, null);
+        return;
+      }
+      if (status < 200 || status >= 300) {
+        callback('http:' + status, null);
+        return;
+      }
+      var json = parseJsonpPayload(text);
+      var best = json && json.links ? pickBestKodikLink(json.links) : null;
+      if (!best) {
+        callback('links', null);
+        return;
+      }
+      callback(null, best);
+    });
+    return {
+      abort: function () {
+        finished = true;
+        if (active) active.abort();
+      }
+    };
+  }
+
   function escapeHtml(value) {
     return String(value === null || value === undefined ? '' : value)
       .replace(/&/g, '&amp;')
@@ -826,9 +960,16 @@
     pruneCache: pruneCache,
     normalizeKodikResults: normalizeKodikResults,
     buildKodikSelection: buildKodikSelection,
+    getKodikSeasons: getKodikSeasons,
     voicesForEpisode: voicesForEpisode,
     padEpisode: padEpisode,
     formatCoverage: formatCoverage,
+    decodeKodikUrl: decodeKodikUrl,
+    isAllowedStreamUrl: isAllowedStreamUrl,
+    parseJsonpPayload: parseJsonpPayload,
+    pickBestKodikLink: pickBestKodikLink,
+    buildKodikFtorUrl: buildKodikFtorUrl,
+    buildJsonpProxyUrl: buildJsonpProxyUrl,
     buildKodikSearchUrl: buildKodikSearchUrl,
     kodikCommand: kodikCommand,
     isKodikPlayUrl: isKodikPlayUrl,
@@ -2167,11 +2308,15 @@
     var destroyed = false;
     var last = null;
     var voices = [];
+    var seasons = [];
     var selection = null;
+    var selectedSeason = 0;
     var selectedEpisode = 1;
     var chosenVoiceKey = '';
     var selectedVoiceKey = '';
     var loaded = false;
+    var resolveRequest = null;
+    var loadingShown = false;
     var VOICE_MAP_KEY = 'shikimori_voice_map_v1';
 
     var head = $('<div class="shikimori-player__head"></div>');
@@ -2192,8 +2337,27 @@
 
     function saveVoice(value) {
       var map = readCacheJson(storageGet(VOICE_MAP_KEY));
-      map[animeVoiceKey()] = String(value || '');
+      var key = animeVoiceKey();
+      var valueText = String(value || '');
+      if (hasOwn(map, key)) delete map[key];
+      map[key] = valueText;
+      var keys = Object.keys(map);
+      while (keys.length > 100) delete map[keys.shift()];
       storageSet(VOICE_MAP_KEY, JSON.stringify(map));
+    }
+
+    function hideLoading() {
+      if (!loadingShown) return;
+      loadingShown = false;
+      try { Lampa.Loading.stop(); } catch (e) {}
+    }
+
+    function abortResolve() {
+      if (resolveRequest) {
+        try { resolveRequest.abort(); } catch (e) {}
+        resolveRequest = null;
+      }
+      hideLoading();
     }
 
     function voiceKey(voice) {
@@ -2316,6 +2480,32 @@
       return column;
     }
 
+    function buildSeasonsBar() {
+      if (seasons.length <= 1) return null;
+      var bar = $('<div class="shikimori-player__seasons"></div>');
+      for (var i = 0; i < seasons.length; i++) {
+        (function (seasonNumber) {
+          var button = $('<div class="shikimori-player__season selector"></div>');
+          button.attr('data-season', String(seasonNumber));
+          button.text(seasonNumber > 0 ? 'Сезон ' + seasonNumber : 'Спецвыпуски');
+          if (seasonNumber === selectedSeason) button.addClass('active');
+          button.on('hover:focus', function () {
+            last = button[0];
+            try { scroll.update(button, true); } catch (e) {}
+          });
+          button.on('hover:enter', function () {
+            selectedSeason = seasonNumber;
+            selection = buildKodikSelection(voices, selectedSeason);
+            if (selection.episodes.indexOf(selectedEpisode) === -1) selectedEpisode = selection.episodes[0] || 1;
+            updateSubtitle();
+            renderAll('episode');
+          });
+          bar.append(button);
+        })(seasons[i]);
+      }
+      return bar;
+    }
+
     function renderAll(focusMode) {
       if (destroyed) return;
       body.empty();
@@ -2323,6 +2513,8 @@
         renderMessage('Видео для этого аниме не найдено');
         return;
       }
+      var seasonsBar = buildSeasonsBar();
+      if (seasonsBar) body.append(seasonsBar);
       var grid = $('<div class="shikimori-player__grid"></div>');
       var episodesColumn = buildEpisodesColumn();
       var voicesColumn = buildVoicesColumn();
@@ -2346,6 +2538,42 @@
       refreshController();
     }
 
+    function playFallback(link, voice) {
+      if (destroyed) return;
+      Lampa.Activity.push({
+        url: '',
+        title: titleText,
+        component: 'ShikiPlayerPlay',
+        shikimori_play_url: link,
+        shikimori_play_title: titleText,
+        shikimori_play_voice: voice.title || '',
+        shikimori_play_season: selection.season,
+        shikimori_play_episode: selectedEpisode
+      });
+    }
+
+    function playNative(stream, voice) {
+      var idPart = object.shikimori_id ? String(object.shikimori_id) : cleanString(titleText).replace(/\s+/g, '_');
+      var hash = 'shikimori_' + idPart + '_s' + selection.season + '_e' + selectedEpisode;
+      var safeTitle = String(titleText || '').replace(/<[^>]*>/g, '');
+      var safeVoice = String(voice.title || '').replace(/<[^>]*>/g, '');
+      var label = safeTitle + ' — ' + safeVoice + ' (' + padEpisode(selectedEpisode) + ')';
+      var item = {
+        title: label,
+        url: stream.url,
+        timeline: { hash: hash },
+        season: selection.season,
+        episode: selectedEpisode
+      };
+      try {
+        if (Lampa.PlayerPlaylist && Lampa.PlayerPlaylist.set) Lampa.PlayerPlaylist.set([item]);
+        item.continue_play = true;
+        Lampa.Player.play(item);
+      } catch (e) {
+        playFallback(voice.episodeLinks[String(selectedEpisode)], voice);
+      }
+    }
+
     function playSelected() {
       if (!selection || !selection.voices.length) return;
       var available = voicesForEpisode(selection, selectedEpisode);
@@ -2362,15 +2590,25 @@
         return;
       }
       if (!loadSavedVoice()) saveVoice(voiceKey(voice));
-      Lampa.Activity.push({
-        url: '',
-        title: titleText,
-        component: 'ShikiPlayerPlay',
-        shikimori_play_url: link,
-        shikimori_play_title: titleText,
-        shikimori_play_voice: voice.title || '',
-        shikimori_play_season: selection.season,
-        shikimori_play_episode: selectedEpisode
+      abortResolve();
+      loadingShown = true;
+      try {
+        Lampa.Loading.start(function () {
+          abortResolve();
+          refreshController();
+        }, 'Выбираем лучшее качество…');
+      } catch (e) {
+        loadingShown = false;
+      }
+      resolveRequest = resolveKodikStream(link, function (err, stream) {
+        resolveRequest = null;
+        hideLoading();
+        if (destroyed) return;
+        if (err || !stream || !stream.url) {
+          playFallback(link, voice);
+          return;
+        }
+        playNative(stream, voice);
       });
     }
 
@@ -2392,7 +2630,9 @@
           return;
         }
         voices = list || [];
+        seasons = getKodikSeasons(voices);
         selection = buildKodikSelection(voices);
+        selectedSeason = selection.season;
         loaded = true;
         if (!selection.voices.length || !selection.episodes.length) {
           renderMessage('Видео для этого аниме не найдено');
@@ -2432,6 +2672,7 @@
 
     this.back = function () {
       if (request) request.abort();
+      abortResolve();
       Lampa.Activity.backward();
     };
 
@@ -2445,6 +2686,7 @@
     this.destroy = function () {
       destroyed = true;
       if (request) request.abort();
+      abortResolve();
       try { scroll.destroy(); } catch (e) {}
       html.remove();
       html = null;
@@ -2735,6 +2977,11 @@
     ".shikimori-player__content{padding:1.2em 1.6em 2.5em}" +
     ".shikimori-player__title{font-size:1.7em;font-weight:600;color:#fff;line-height:1.2}" +
     ".shikimori-player__subtitle{font-size:1em;color:rgba(255,255,255,.5);margin:.35em 0 1.2em}" +
+    ".shikimori-player__seasons{display:flex;flex-wrap:wrap;margin:0 0 1em}" +
+    ".shikimori-player__season{display:inline-block;margin:.2em .4em .2em 0;padding:.45em 1em;background:rgba(255,255,255,.08);border-radius:2em;color:rgba(255,255,255,.85);font-size:.95em}" +
+    ".shikimori-player__season.active{background:#05f;color:#fff}" +
+    ".shikimori-player__season.focus{box-shadow:0 0 0 .12em #fff;background-color:rgba(255,255,255,.22);color:#fff}" +
+    ".shikimori-player__season.active.focus{background-color:#05f;color:#fff}" +
     ".shikimori-player__grid{display:flex;align-items:flex-start}" +
     ".shikimori-player__col{box-sizing:border-box}" +
     ".shikimori-player__col-episodes{flex:0 0 42%;max-width:42%;padding-right:1.5em}" +
